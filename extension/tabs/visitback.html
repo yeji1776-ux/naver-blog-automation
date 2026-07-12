@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>이웃 답방 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+</head>
+<body>
+  <div class="reply-layout">
+    <header class="reply-bar">
+      <div class="vb-query-group" style="display:inline-flex; align-items:center; gap:8px; padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px;">
+        <label class="inline">
+          대상:
+          <select id="vb-mode" title="답방만: 답글 없이 댓글 단 사람 바로 답방 / 둘 다: 내 글에 답글부터 달고 그 사람에게 답방">
+            <option value="B" selected>답방만 — 댓글 단 사람 바로</option>
+            <option value="A">둘 다 — 답글 단 이웃 답방</option>
+          </select>
+        </label>
+        <label class="inline" id="vb-scan-n-wrap" hidden>
+          내 글 최근
+          <select id="vb-scan-n">
+            <option>3</option><option selected>5</option><option>10</option><option>15</option><option>20</option>
+          </select>
+          개 스캔
+        </label>
+        <button id="vb-load" class="primary" type="button">조회</button>
+      </div>
+
+      <label class="inline" id="vb-cutoff-wrap" title="이 날짜·시각 이후에 달린 댓글자만 보여줍니다. 리셋해도 유지돼서, 예전에 답방한 사람이 다시 뜨는 걸 막아줘요.">
+        이후 댓글만:
+        <input type="datetime-local" id="vb-cutoff" style="padding:3px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px" />
+        <button id="vb-cutoff-clear" type="button" title="컷오프 시각만 리셋 — 전체 보기 (답방 목록은 그대로)">시각 리셋</button>
+        <span id="vb-cutoff-latest" style="font-size:11px; color:#52525b; margin-left:6px;"></span>
+        <button id="vb-cutoff-use-latest" type="button" title="이 최신 댓글 시각 이후로 컷오프를 옮깁니다 — 다음 조회부터 새 댓글만" hidden>↑ 이 이후로</button>
+      </label>
+
+      <div class="rp-filter-group" role="tablist" aria-label="필터">
+        <button type="button" class="rp-filter-btn" data-filter="all">전체</button>
+        <button type="button" class="rp-filter-btn active" data-filter="incomplete">미완료만</button>
+        <button type="button" class="rp-filter-btn" data-filter="complete">완료만</button>
+        <button type="button" class="rp-filter-btn" data-filter="excluded">제외됨</button>
+      </div>
+
+      <div class="rp-filter-group" id="vb-recency-group" aria-label="답방 경과" title="미완료 항목을 마지막 답방 경과일로 나눠 봅니다">
+        <button type="button" class="rp-filter-btn active" data-recency="all">전체</button>
+        <button type="button" class="rp-filter-btn" data-recency="none">미답방</button>
+        <button type="button" class="rp-filter-btn" data-recency="d1">어제 답방</button>
+        <button type="button" class="rp-filter-btn" data-recency="d2plus">2일+ 답방</button>
+      </div>
+
+      <label class="inline" title="선택된 commenter">
+        <input type="checkbox" id="vb-select-all" /> 전체 선택
+        <span id="vb-sel-count" style="color:#71717a; font-size:11px"></span>
+      </label>
+
+      <div class="vb-range-group" style="display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#52525b;" title="번호 범위로 일괄 선택 (현재 보이는 카드 기준)">
+        <input type="number" id="vb-range-from" placeholder="1" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        <span>~</span>
+        <input type="number" id="vb-range-to" placeholder="20" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        <span>번</span>
+        <button id="vb-range-pick" type="button">범위 체크</button>
+        <button id="vb-range-clear" type="button" title="모든 체크 해제">해제</button>
+      </div>
+
+      <label class="inline" title="선택 일괄 생성 시 만들 답방 유형">
+        생성 유형:
+        <select id="vb-gen-type">
+          <option value="custom" selected>맞춤형(글 읽고)</option>
+          <option value="generic">일반 인사</option>
+        </select>
+      </label>
+      <button id="vb-gen-sel" type="button" disabled>선택 Gemini 생성</button>
+      <button id="vb-auto-sel" type="button" disabled>선택 자동 답방</button>
+
+      <label class="inline">
+        속도:
+        <select id="vb-speed">
+          <option value="slow" selected>느리게</option>
+          <option value="normal">보통</option>
+          <option value="fast">빠르게</option>
+        </select>
+      </label>
+      <label class="inline" title="한 명 답방 후 다음 사람으로 넘어가기 전 대기 시간">
+        대상 간 지연:
+        <select id="vb-gap">
+          <option value="auto" selected>기본(랜덤)</option>
+          <option value="5000">5초</option>
+          <option value="10000">10초</option>
+          <option value="20000">20초</option>
+          <option value="30000">30초</option>
+          <option value="60000">60초</option>
+        </select>
+      </label>
+      <button id="vb-stop" type="button" hidden>중지</button>
+      <button id="vb-reset" type="button" class="rp-reset-btn" title="이웃 답방 기록 삭제">🗑 리셋</button>
+      <div id="vb-status" class="status"></div>
+    </header>
+
+    <main id="vb-list" class="reply-posts">
+      <div class="rp-empty">상단 "불러오기"를 눌러 시작하세요.</div>
+    </main>
+  </div>
+
+  <script type="module" src="visitback.js"></script>
+</body>
+</html>

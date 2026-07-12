@@ -1,0 +1,10 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>hare bridge</title></head>
+  <body>
+    <!-- 원격 브리지 스파이크: WS 연결을 상주시키는 offscreen 문서.
+         MV3 서비스워커는 ~30s 유휴 시 종료되지만 offscreen 문서는 자동 종료 타이머가
+         없어 WS를 계속 붙들 수 있다. 실제 제출(executeScript/debugger)은 SW가 수행. -->
+    <script type="module" src="offscreen.js"></script>
+  </body>
+</html>

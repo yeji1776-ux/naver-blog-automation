@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>이웃 추가 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+</head>
+<body>
+  <div class="reply-layout">
+    <header class="reply-bar" style="flex-wrap:wrap; gap:6px;">
+      <div class="vb-query-group" style="display:flex; align-items:center; gap:8px; padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px; flex:1 1 100%;">
+        <label class="inline" style="flex:1;">
+          글 URL
+          <input id="an-url" type="text" placeholder="https://blog.naver.com/{블로거ID}/{글번호}"
+            style="flex:1; width:100%; padding:4px 8px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        </label>
+        <button id="an-load" class="primary" type="button">댓글자 수집</button>
+      </div>
+
+      <div class="vb-query-group" style="display:flex; align-items:flex-start; gap:8px; padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px; flex:1 1 100%;">
+        <label class="inline" style="flex:1; align-items:flex-start;">
+          신청 메시지 — 복사해서 네이버 이웃추가 폼에 붙여넣기
+          <textarea id="an-message" maxlength="200" rows="3"
+            style="flex:1; width:100%; padding:6px 8px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px; resize:vertical; font-family:inherit;"></textarea>
+        </label>
+        <button id="an-copy-msg" type="button" class="primary" style="white-space:nowrap;">메시지 복사</button>
+      </div>
+
+      <div class="rp-filter-group" role="tablist" aria-label="필터">
+        <button type="button" class="rp-filter-btn" data-filter="all">전체</button>
+        <button type="button" class="rp-filter-btn active" data-filter="incomplete">미처리</button>
+        <button type="button" class="rp-filter-btn" data-filter="complete">신청 완료</button>
+        <button type="button" class="rp-filter-btn" data-filter="already">이미 이웃</button>
+        <button type="button" class="rp-filter-btn" data-filter="excluded">제외됨</button>
+      </div>
+
+      <div class="vb-query-group" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; flex:1 1 100%;">
+        <span style="font-size:11px; color:#075985; font-weight:600;">최신글 댓글</span>
+        <label class="inline" title="선택된 사람">
+          <input type="checkbox" id="an-select-all" /> 전체 선택
+          <span id="an-sel-count" style="color:#71717a; font-size:11px"></span>
+        </label>
+        <div class="vb-range-group" style="display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#52525b;" title="번호 범위로 일괄 선택 (현재 보이는 카드 기준)">
+          <input type="number" id="an-range-from" placeholder="1" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+          <span>~</span>
+          <input type="number" id="an-range-to" placeholder="20" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+          <span>번</span>
+          <button id="an-range-pick" type="button">범위 체크</button>
+          <button id="an-range-clear" type="button" title="모든 체크 해제">해제</button>
+        </div>
+        <button id="an-gen-sel" type="button" disabled>선택 Gemini 생성</button>
+        <button id="an-auto-sel" type="button" disabled>선택 자동 댓글</button>
+        <label class="inline">
+          속도:
+          <select id="an-speed">
+            <option value="slow">느리게</option>
+            <option value="normal" selected>보통</option>
+            <option value="fast">빠르게</option>
+          </select>
+        </label>
+        <label class="inline" title="댓글 등록 후 글 탭을 닫기 전 대기 — 그동안 그 창에서 직접 이웃추가하세요">
+          댓글 후:
+          <select id="an-dwell">
+            <option value="0">바로 닫기</option>
+            <option value="5000">5초 열어둠</option>
+            <option value="10000" selected>10초 열어둠</option>
+            <option value="20000">20초 열어둠</option>
+            <option value="40000">40초 열어둠</option>
+          </select>
+        </label>
+        <button id="an-stop" type="button" hidden>중지</button>
+      </div>
+
+      <button id="an-reset" type="button" class="rp-reset-btn" title="이웃 추가 기록 삭제">🗑 리셋</button>
+      <div id="an-status" class="status"></div>
+    </header>
+
+    <main id="an-list" class="reply-posts">
+      <div class="rp-empty">상단에 글 URL을 넣고 "댓글자 수집"을 눌러주세요.<br><br>댓글자 목록이 뜨면 각 사람 카드에서 "최신글 댓글"로 Gemini 초안을 만들고 "자동 댓글"로 등록한 뒤, "블로그 열기"로 들어가서 직접 이웃추가하시고 "신청 완료"를 눌러주세요.</div>
+    </main>
+  </div>
+
+  <script type="module" src="addneighbor.js"></script>
+</body>
+</html>

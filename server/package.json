@@ -1,0 +1,26 @@
+{
+  "name": "naver-blog-server",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "하레 블로그 자동화 서버 — 수집·초안 생성·큐·모바일 승인. 제출은 iMac Chrome 확장이 담당.",
+  "scripts": {
+    "start": "node src/server.js",
+    "spike:cbox": "node spike-cbox.js",
+    "spike:submit": "node spike-submit-server.js",
+    "cli": "node src/cli.js",
+    "discover": "node src/cli.js discover",
+    "draft": "node src/cli.js draft",
+    "queue": "node src/cli.js queue",
+    "run": "node src/cli.js run"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "express": "^4.21.2",
+    "node-cron": "^3.0.3",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

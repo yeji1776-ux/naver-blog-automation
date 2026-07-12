@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>지인 관리 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+  <style>
+    .fr-layout { padding: 12px; display: flex; flex-direction: column; gap: 12px; height: 100%; overflow: auto; }
+    .fr-help {
+      background: #fef9c3; border: 1px solid #fde047; border-radius: 6px;
+      padding: 8px 10px; font-size: 12px; color: #713f12; line-height: 1.5;
+    }
+    .fr-form {
+      display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px;
+      align-items: end;
+    }
+    .fr-url-row {
+      display: flex; gap: 6px; align-items: end;
+      padding: 8px 10px; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px;
+      margin-bottom: 4px;
+    }
+    .fr-url-row label { flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #075985; }
+    .fr-url-row input {
+      padding: 5px 8px; border: 1px solid #7dd3fc; border-radius: 4px;
+      font-size: 13px; font-family: inherit; background: #fff;
+    }
+    .fr-url-row button {
+      padding: 6px 12px; background: #0284c7; color: #fff;
+      border: none; border-radius: 4px; cursor: pointer; font-size: 13px;
+    }
+    .fr-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #52525b; }
+    .fr-form input {
+      padding: 5px 8px; border: 1px solid #d4d4d8; border-radius: 4px;
+      font-size: 13px; font-family: inherit;
+    }
+    .fr-form button {
+      padding: 6px 12px; background: #18181b; color: #fff;
+      border: none; border-radius: 4px; cursor: pointer; font-size: 13px;
+    }
+    .fr-form button:disabled { background: #a1a1aa; cursor: not-allowed; }
+    .fr-list {
+      list-style: none; padding: 0; margin: 0;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .fr-row {
+      display: grid; grid-template-columns: 1fr 1fr 1fr auto;
+      gap: 8px; align-items: center;
+      padding: 8px 10px; background: #f4f4f5; border-radius: 6px;
+      font-size: 13px;
+    }
+    .fr-row .id { font-weight: 600; color: #18181b; }
+    .fr-row .nick { color: #3f3f46; }
+    .fr-row .memo { color: #71717a; font-size: 12px; }
+    .fr-row .del {
+      padding: 4px 10px; background: transparent; color: #dc2626;
+      border: 1px solid #fca5a5; border-radius: 4px; cursor: pointer; font-size: 12px;
+    }
+    .fr-row .del:hover { background: #fee2e2; }
+    .fr-empty { padding: 16px; text-align: center; color: #a1a1aa; font-size: 13px; }
+    .fr-status { font-size: 12px; color: #16a34a; min-height: 16px; }
+    .fr-status.err { color: #dc2626; }
+    .fr-count { font-size: 12px; color: #71717a; }
+  </style>
+</head>
+<body>
+  <div class="fr-layout">
+    <div class="fr-help">
+      <b>지인 명단</b>: 여기 등록한 사람은 댓글/답글/답방/이웃 새글 탭에서 <b>"지인" 섹션</b>으로 따로 분리돼요.
+      자동 초안은 그대로 생성되니, 보고 내가 원하는 대로 수정해서 입력하세요.
+      <br>
+      가장 정확한 방법은 <b>블로그 URL</b>을 붙여넣는 거예요. 댓글창에서 그 사람 닉네임을 누르면 블로그가 열리는데, 그 URL을 복사해 아래에 붙여넣으면 ID가 자동 채워져요.
+    </div>
+
+    <div class="fr-url-row">
+      <label>
+        블로그 URL 붙여넣기 → ID 자동 추출
+        <input id="fr-url" type="text" placeholder="예: https://blog.naver.com/hare_table" autocomplete="off" />
+      </label>
+      <button id="fr-url-parse" type="button">ID 가져오기</button>
+    </div>
+
+    <div class="fr-form">
+      <label>
+        블로그 ID
+        <input id="fr-blogid" type="text" placeholder="예: hare_table" autocomplete="off" />
+      </label>
+      <label>
+        닉네임
+        <input id="fr-nickname" type="text" placeholder="댓글에 보이는 이름" autocomplete="off" />
+      </label>
+      <label>
+        한줄 메모
+        <input id="fr-memo" type="text" placeholder="예: 동네 친구" autocomplete="off" />
+      </label>
+      <button id="fr-add" type="button">추가</button>
+    </div>
+    <div style="font-size:11px; color:#71717a; margin-top:-4px;">
+      블로그 ID와 닉네임 중 <b>하나는 필수</b>. 둘 다 입력하면 가장 정확하게 매칭돼요. ID 모르면 닉네임만 입력해도 OK (동명이인 주의).
+    </div>
+
+    <div id="fr-status" class="fr-status"></div>
+
+    <div class="fr-count">등록된 지인 <span id="fr-count">0</span>명</div>
+    <ul id="fr-list" class="fr-list"></ul>
+    <div id="fr-empty" class="fr-empty">아직 등록된 지인이 없어요. 위 입력란에 블로그 ID를 적고 "추가"를 눌러주세요.</div>
+  </div>
+
+  <script type="module" src="friends.js"></script>
+</body>
+</html>

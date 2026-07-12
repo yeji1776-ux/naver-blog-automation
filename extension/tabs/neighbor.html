@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>이웃 새글 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+</head>
+<body>
+  <div class="reply-layout">
+    <header class="reply-bar">
+      <div class="vb-query-group" style="display:inline-flex; align-items:center; gap:8px; padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px;">
+        <label class="inline">
+          가져올 수
+          <select id="nb-count">
+            <option value="30" selected>30개</option>
+            <option value="50">50개</option>
+            <option value="100">100개</option>
+            <option value="150">150개</option>
+            <option value="200">200개</option>
+          </select>
+        </label>
+        <button id="nb-load" class="primary" type="button">조회</button>
+      </div>
+
+      <div class="rp-filter-group" role="tablist" aria-label="필터">
+        <button type="button" class="rp-filter-btn" data-filter="all">전체</button>
+        <button type="button" class="rp-filter-btn active" data-filter="incomplete">미완료만</button>
+        <button type="button" class="rp-filter-btn" data-filter="complete">완료만</button>
+        <button type="button" class="rp-filter-btn" data-filter="excluded">제외됨</button>
+      </div>
+
+      <label class="inline" title="선택된 글">
+        <input type="checkbox" id="nb-select-all" /> 전체 선택
+        <span id="nb-sel-count" style="color:#71717a; font-size:11px"></span>
+      </label>
+
+      <div class="vb-range-group" style="display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#52525b;" title="번호 범위로 일괄 선택 (현재 보이는 카드 기준)">
+        <input type="number" id="nb-range-from" placeholder="1" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        <span>~</span>
+        <input type="number" id="nb-range-to" placeholder="20" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        <span>번</span>
+        <button id="nb-range-pick" type="button">범위 체크</button>
+        <button id="nb-range-clear" type="button" title="모든 체크 해제">해제</button>
+      </div>
+
+      <label class="inline" title="선택 일괄 생성 시 만들 댓글 유형">
+        생성 유형:
+        <select id="nb-gen-type">
+          <option value="custom" selected>맞춤형(글 읽고)</option>
+          <option value="generic">일반 인사</option>
+        </select>
+      </label>
+      <button id="nb-gen-sel" type="button" disabled>선택 Gemini 생성</button>
+      <button id="nb-auto-sel" type="button" disabled>선택 자동 댓글</button>
+
+      <label class="inline">
+        속도:
+        <select id="nb-speed">
+          <option value="slow">느리게</option>
+          <option value="normal" selected>보통</option>
+          <option value="fast">빠르게</option>
+        </select>
+      </label>
+      <button id="nb-stop" type="button" hidden>중지</button>
+      <button id="nb-reset" type="button" class="rp-reset-btn" title="이웃 새글 기록 삭제">🗑 리셋</button>
+      <div id="nb-status" class="status"></div>
+    </header>
+
+    <main id="nb-list" class="reply-posts">
+      <div class="rp-empty">상단 "조회"를 눌러 시작하세요. (이웃 답방 탭에서 오늘 답방한 블로거는 자동으로 빠집니다)</div>
+    </main>
+  </div>
+
+  <script type="module" src="neighbor.js"></script>
+</body>
+</html>

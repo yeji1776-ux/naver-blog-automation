@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>하레 승인함</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <h1>하레 승인함</h1>
+    <div id="status" class="status">불러오는 중…</div>
+  </header>
+  <main id="list"></main>
+  <div id="empty" class="empty" hidden>대기 중인 초안이 없어요 🤍</div>
+  <footer id="bar" class="bar" hidden>
+    <label class="selall"><input type="checkbox" id="selall" /> 전체</label>
+    <button id="skipSel" class="btn-skip">선택 건너뛰기</button>
+    <button id="approveSel" class="btn-approve">선택 승인 (0)</button>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

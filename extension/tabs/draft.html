@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>초안 작성 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+</head>
+<body>
+  <div class="layout" id="layout">
+    <button id="input-toggle" class="input-toggle" type="button" title="입력 영역 접기/펴기" aria-expanded="true">
+      <span class="input-toggle-label">입력 접기</span>
+    </button>
+    <section class="input-col" id="input-col">
+      <div class="draft-store-bar">
+        <button id="toggle-drafts" type="button" class="hamburger-btn" aria-expanded="false" title="저장된 초안 목록">
+          <span class="hamburger-icon">☰</span>
+          <span class="hamburger-label">초안 목록 (<span id="draft-count">0</span>)</span>
+        </button>
+        <button id="draft-new" type="button" class="draft-new-btn" title="모든 입력·결과를 비우고 새로 시작">＋ 새 초안</button>
+        <button id="draft-save" type="button" class="draft-save-btn" title="현재 입력을 주제명으로 저장">💾 저장</button>
+      </div>
+
+      <details class="style-box">
+        <summary>스타일 학습 글 (<span id="style-count">0</span>개 저장됨)</summary>
+        <div class="style-controls">
+          <label class="inline">
+            최근
+            <select id="style-fetch-n">
+              <option>1</option><option>3</option><option selected>5</option>
+              <option>10</option><option>15</option><option>20</option>
+            </select>
+            개 가져와 저장
+          </label>
+          <button id="style-fetch" type="button">불러와 저장</button>
+          <button id="style-clear" type="button">전체 삭제</button>
+        </div>
+        <ul id="style-list" class="style-list"></ul>
+        <div class="hint">제목과 본문을 함께 학습합니다. 오래된 글은 개별 삭제 후 다시 불러와 갱신하세요.</div>
+      </details>
+
+      <fieldset>
+        <legend>글 유형</legend>
+        <label><input type="radio" name="postType" value="normal" checked /> 일반글</label>
+        <label><input type="radio" name="postType" value="sponsor" /> 협찬글</label>
+      </fieldset>
+
+      <label class="field">
+        <span>주제 / 제목 후보</span>
+        <input id="topic" type="text" placeholder="예: 신혼부부의 첫 광교 OO식당 방문" />
+      </label>
+
+      <label class="field">
+        <span>내가 직접 적을 본문 (사실 베이스)</span>
+        <textarea id="userBody" rows="10" placeholder="에피소드·사장님 멘트·가격·주소·메뉴 등 사실을 자유롭게 적으세요. AI는 이 내용을 각색만 합니다 (없는 사실 창작 금지)."></textarea>
+      </label>
+
+      <label class="field">
+        <span>참고 자료 (선택) — 플레이스 정보 붙여넣기</span>
+        <textarea id="refs" rows="4" placeholder="네이버 플레이스의 주소·영업시간·주차·메뉴/가격·AI 브리핑 요약을 복사해 붙여넣으세요. 정보 박스·본문에 사실로 반영됩니다.&#10;(URL만 넣으면 내용을 읽지 못해 반영이 약해요 — 텍스트로 붙여넣는 게 정확합니다)"></textarea>
+      </label>
+
+      <div id="sponsor-fields" class="sponsor-box" hidden>
+        <h3>협찬 조건</h3>
+        <label class="field">
+          <span>필수 키워드 (콤마 구분)</span>
+          <input id="sp-keywords" type="text" placeholder="예: 광교맛집, 분위기좋은식당" />
+        </label>
+        <label class="field">
+          <span>필수 해시태그 (콤마 구분)</span>
+          <input id="sp-hashtags" type="text" placeholder="예: #광교맛집, #분위기맛집" />
+        </label>
+        <label class="field">
+          <span>필수 고지 문구</span>
+          <textarea id="sp-disclosure" rows="2" placeholder="본 포스팅은 업체로부터 제품을 제공받아 작성되었습니다."></textarea>
+        </label>
+        <label class="field">
+          <span>고지 위치</span>
+          <select id="sp-disclosure-pos">
+            <option value="상단">상단</option>
+            <option value="하단" selected>하단</option>
+            <option value="상단과 하단">상단과 하단</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>금지어 / 주의사항</span>
+          <textarea id="sp-forbidden" rows="2" placeholder="예: 최저가 표현 금지"></textarea>
+        </label>
+        <label class="field">
+          <span>추가 조건</span>
+          <textarea id="sp-extra" rows="2" placeholder="예: 사진 5장 이상, 링크 본문 중간 삽입"></textarea>
+        </label>
+      </div>
+
+      <div class="actions">
+        <button id="generate" class="primary">1차 초안 생성</button>
+        <button id="regen-final" class="primary" hidden>✨ 2차로 개선 (1차 교정)</button>
+        <button id="regen-stage1" hidden>1차 다시</button>
+      </div>
+
+      <div id="status" class="status"></div>
+    </section>
+
+    <section class="output-col">
+      <div class="output-header">
+        <div id="sponsor-check" class="sponsor-check" hidden></div>
+
+        <div class="auto-type-bar">
+          <label class="inline">
+            사용:
+            <select id="autotype-source">
+              <option value="final" selected>최종 (2차)</option>
+              <option value="stage1">1차 초안</option>
+            </select>
+          </label>
+          <label class="inline">
+            속도:
+            <select id="autotype-speed">
+              <option value="slow">느리게</option>
+              <option value="normal" selected>보통</option>
+              <option value="fast">빠르게</option>
+            </select>
+          </label>
+          <label class="inline" title="본문 전체를 가운데 정렬 (모바일 최적)">
+            <input type="checkbox" id="autotype-center" checked> 가운데 정렬
+          </label>
+          <button id="copy" disabled>클립보드 복사</button>
+          <button id="autotype" disabled title="네이버 글쓰기 본문에 사람처럼 타이핑">✍️ 블로그에 작성</button>
+          <button id="autotype-stop" hidden>중지</button>
+        </div>
+      </div>
+
+      <div id="output-view" class="output-split">
+        <div class="output-pane">
+          <div class="pane-title">1차 초안 <span class="pane-hint">(여기서 직접 수정 가능)</span></div>
+          <pre id="output-stage1" class="output" contenteditable="true" spellcheck="false" data-placeholder="초안을 생성하면 여기에 표시됩니다. 직접 수정한 뒤 복사·블로그 작성에 반영됩니다."></pre>
+        </div>
+        <div class="output-pane">
+          <div class="pane-title">최종 (2차) <span class="pane-hint">(여기서 직접 수정 가능)</span></div>
+          <pre id="output-final" class="output" contenteditable="true" spellcheck="false" data-placeholder="초안을 생성하면 여기에 표시됩니다. 직접 수정한 뒤 복사·블로그 작성에 반영됩니다."></pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="draft-backdrop" class="draft-backdrop"></div>
+  <aside id="draft-panel" class="draft-panel">
+    <div class="draft-panel-header">
+      <h3>저장된 초안 목록</h3>
+      <button id="draft-panel-close" type="button" class="draft-panel-close" aria-label="닫기">✕</button>
+    </div>
+    <ul id="draft-list" class="draft-panel-list"></ul>
+  </aside>
+
+  <script type="module" src="draft.js"></script>
+</body>
+</html>

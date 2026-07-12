@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>지인 새글 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+</head>
+<body>
+  <div class="reply-layout">
+    <header class="reply-bar">
+      <div class="vb-query-group" style="display:inline-flex; align-items:center; gap:8px; padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px;">
+        <span style="font-size:12px; color:#52525b;">지인 <b id="ff-friend-count">0</b>명의 최신글</span>
+        <button id="ff-load" class="primary" type="button">조회</button>
+      </div>
+
+      <div class="rp-filter-group" role="tablist" aria-label="필터">
+        <button type="button" class="rp-filter-btn" data-filter="all">전체</button>
+        <button type="button" class="rp-filter-btn active" data-filter="incomplete">미완료만</button>
+        <button type="button" class="rp-filter-btn" data-filter="complete">완료만</button>
+      </div>
+
+      <label class="inline" title="선택된 글">
+        <input type="checkbox" id="ff-select-all" /> 전체 선택
+        <span id="ff-sel-count" style="color:#71717a; font-size:11px"></span>
+      </label>
+
+      <div class="vb-range-group" style="display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#52525b;" title="번호 범위로 일괄 선택 (현재 보이는 카드 기준)">
+        <input type="number" id="ff-range-from" placeholder="1" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        <span>~</span>
+        <input type="number" id="ff-range-to" placeholder="20" min="1" style="width:54px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        <span>번</span>
+        <button id="ff-range-pick" type="button">범위 체크</button>
+        <button id="ff-range-clear" type="button" title="모든 체크 해제">해제</button>
+      </div>
+
+      <label class="inline" title="선택 일괄 생성 시 만들 댓글 유형">
+        생성 유형:
+        <select id="ff-gen-type">
+          <option value="custom" selected>맞춤형(글 읽고)</option>
+          <option value="generic">일반 인사</option>
+        </select>
+      </label>
+      <button id="ff-gen-sel" type="button" disabled>선택 Gemini 생성</button>
+      <button id="ff-auto-sel" type="button" disabled>선택 자동 댓글</button>
+
+      <label class="inline">
+        속도:
+        <select id="ff-speed">
+          <option value="slow">느리게</option>
+          <option value="normal" selected>보통</option>
+          <option value="fast">빠르게</option>
+        </select>
+      </label>
+      <button id="ff-stop" type="button" hidden>중지</button>
+      <button id="ff-reset" type="button" class="rp-reset-btn" title="지인 새글 기록 삭제">🗑 리셋</button>
+      <div id="ff-status" class="status"></div>
+    </header>
+
+    <main id="ff-list" class="reply-posts">
+      <div class="rp-empty">상단 "조회"를 눌러 지인들의 최신글을 불러오세요. (지인은 "지인 관리" 탭에서 등록)</div>
+    </main>
+  </div>
+
+  <script type="module" src="friendfeed.js"></script>
+</body>
+</html>

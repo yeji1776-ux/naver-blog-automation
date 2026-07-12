@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>해외 포스팅 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+  <style>
+    body { overflow: auto; }
+    .ov-wrap { display: flex; flex-direction: column; gap: 12px; }
+    .ov-card { border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; padding: 12px; }
+    .ov-card h3 { margin: 0 0 8px; font-size: 13px; color: #18181b; display: flex; align-items: center; gap: 6px; }
+    .ov-card h3 .lang { font-weight: 400; color: #71717a; font-size: 11px; }
+    label.ov-lbl { font-size: 12px; font-weight: 600; color: #3f3f46; display: block; margin-bottom: 4px; }
+    select.ov-sel, textarea.ov-ta {
+      width: 100%; font-family: inherit; border: 1px solid #d4d4d8; border-radius: 6px;
+    }
+    select.ov-sel { padding: 7px 8px; font-size: 12px; margin-bottom: 8px; }
+    textarea.ov-ta { min-height: 150px; resize: vertical; padding: 10px; font-size: 13px; line-height: 1.6; }
+    .ov-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .ov-btn {
+      padding: 8px 12px; font-size: 12px; font-family: inherit; cursor: pointer;
+      border: 1px solid #d4d4d8; background: #fff; color: #3f3f46; border-radius: 6px;
+    }
+    .ov-btn.small { padding: 5px 9px; font-size: 11px; }
+    .ov-btn.primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600; }
+    .ov-btn.primary:disabled { opacity: .5; cursor: default; }
+    .ov-out {
+      width: 100%; min-height: 120px; resize: vertical; padding: 10px; font-size: 13px;
+      line-height: 1.65; font-family: inherit; border: 1px solid #d4d4d8; border-radius: 6px;
+      white-space: pre-wrap; background: #fafafa;
+    }
+    .ov-card-head { display: flex; align-items: center; gap: 6px; }
+    .ov-card-head .ov-btn { margin-left: auto; }
+    .ov-pair { display: flex; gap: 10px; flex-wrap: wrap; }
+    .ov-col { flex: 1 1 220px; min-width: 0; }
+    .ov-col .ov-lbl { margin-bottom: 4px; }
+    .ov-out[readonly] { background: #f4f4f5; color: #3f3f46; }
+    .hidden { display: none !important; }
+    .ov-note { font-size: 11px; color: #71717a; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="ov-wrap">
+    <div class="ov-card">
+      <h3>🌏 해외 포스팅 — 샤오홍슈 · 구글리뷰</h3>
+      <div class="ov-note" style="margin-top:0;margin-bottom:8px;">한국어 글을 중국인·외국인용 짧은 포스팅으로 옮겨요. 원문에 있는 사실만 사용합니다.</div>
+
+      <label class="ov-lbl" for="ov-load">분석/작성한 글 불러오기 (선택)</label>
+      <select id="ov-load" class="ov-sel"><option value="">— 최근 분석 글에서 선택 —</option></select>
+
+      <label class="ov-lbl" for="ov-src">한국어 원문 (첫 줄 제목 + 본문)</label>
+      <textarea id="ov-src" class="ov-ta" placeholder="여기에 완성·분석한 한국어 글을 붙여넣으세요. 첫 줄은 제목."></textarea>
+
+      <label class="ov-check" style="display:flex;align-items:center;gap:7px;font-size:12px;color:#3f3f46;margin-top:10px;cursor:pointer;">
+        <input type="checkbox" id="ov-sponsor" style="width:auto;margin:0;cursor:pointer;" />
+        협찬글 (샤오홍슈에 중국어 대가성 문구 추가)
+      </label>
+      <div id="ov-disc-wrap" class="hidden" style="margin-top:6px;">
+        <textarea id="ov-disc" class="ov-ta" style="min-height:48px;font-size:12px;"></textarea>
+        <div class="ov-note" style="margin-top:3px;">샤오홍슈 본문 맨 앞에 들어갈 대가성 표기(중국어). 구글리뷰엔 넣지 않아요.</div>
+      </div>
+
+      <div class="ov-btns">
+        <button id="ov-gen-both" class="ov-btn primary" type="button">둘 다 생성</button>
+        <button id="ov-gen-xhs" class="ov-btn" type="button">샤오홍슈 (中文)</button>
+        <button id="ov-gen-google" class="ov-btn" type="button">구글리뷰 (English)</button>
+      </div>
+      <div id="ov-status" class="status"></div>
+    </div>
+
+    <div class="ov-card hidden" id="ov-card-xhs">
+      <div class="ov-card-head">
+        <h3>📕 샤오홍슈 <span class="lang">小红书 · 简体中文</span></h3>
+        <button class="ov-btn small" type="button" data-copy="ov-out-xhs">복사</button>
+      </div>
+      <div class="ov-pair">
+        <div class="ov-col">
+          <label class="ov-lbl">中文 <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(게시용)</span></label>
+          <textarea id="ov-out-xhs" class="ov-out" spellcheck="false"></textarea>
+        </div>
+        <div class="ov-col">
+          <label class="ov-lbl">한국어 <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(내용 검수용 역번역)</span></label>
+          <textarea id="ov-ko-xhs" class="ov-out" spellcheck="false" readonly></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="ov-card hidden" id="ov-card-google">
+      <div class="ov-card-head">
+        <h3>⭐ 구글리뷰 <span class="lang">Google Review · English</span></h3>
+        <button class="ov-btn small" type="button" data-copy="ov-out-google">복사</button>
+      </div>
+      <div class="ov-pair">
+        <div class="ov-col">
+          <label class="ov-lbl">English <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(게시용)</span></label>
+          <textarea id="ov-out-google" class="ov-out" spellcheck="false"></textarea>
+        </div>
+        <div class="ov-col">
+          <label class="ov-lbl">한국어 <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(내용 검수용 역번역)</span></label>
+          <textarea id="ov-ko-google" class="ov-out" spellcheck="false" readonly></textarea>
+        </div>
+      </div>
+      <div class="ov-note">별점은 구글에서 따로 선택하세요. 첫 줄의 추천 별점은 참고용이에요.</div>
+    </div>
+  </div>
+
+  <script type="module" src="overseas.js"></script>
+</body>
+</html>
