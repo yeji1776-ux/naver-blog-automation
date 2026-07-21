@@ -4,10 +4,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
-import { forApproval, getById, approve, setStatus, countByStatus, recent } from '../db/repos/queue.js';
+import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, countByStatus, recent } from '../db/repos/queue.js';
 import { applyPush, pullSince } from '../db/repos/sync.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
-import { kickDraft } from '../workers/draft-worker.js';
+import { kickDraft, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
 import { kickDispatch, bridgeStatus, requestDiscover } from './ws.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -81,9 +81,15 @@ export function buildApp() {
     res.status(401).type('html').send(LOGIN_HTML);  // 웹앱 페이지 → 로그인 화면
   });
 
-  // 상태 요약
+  // 상태 요약 (+ 버전, feature별 개수, 상한값)
   app.get('/api/status', (_req, res) => {
-    res.json({ counts: countByStatus(), bridge: bridgeStatus() });
+    res.json({
+      version: config.version,
+      counts: countByStatus(),
+      features: countByFeatureStatus(),
+      draftCap: DRAFT_CAP_PER_FEATURE,
+      bridge: bridgeStatus(),
+    });
   });
 
   // 웹앱 → on-demand 발견 요청. body: { feature: 'reply'|'visitback'|'all' }
@@ -98,9 +104,9 @@ export function buildApp() {
     res.json(r);
   });
 
-  // 승인 대기(초안 완료) 목록
+  // 승인 대기(초안 완료) 목록 — feature별 상한(각 최대 DRAFT_CAP_PER_FEATURE개)만.
   app.get('/api/queue', (_req, res) => {
-    const rows = forApproval(200).map(toClient);
+    const rows = forApprovalCapped(DRAFT_CAP_PER_FEATURE).map(toClient);
     res.json({ items: rows });
   });
 

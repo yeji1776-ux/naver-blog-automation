@@ -22,6 +22,7 @@ const feMeta = (f) => FEATURES[f] || { label: f, short: f, order: 9 };
 
 let activeFilter = 'all';
 let userPickedFilter = false; // 사용자가 필터 칩을 직접 눌렀는지(누르기 전엔 답방 기본).
+let statusData = { features: {}, draftCap: 100, version: '' }; // /api/status 최신값(상한 안내·버전용).
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -110,8 +111,9 @@ function ensureSection(feature) {
     sec.className = 'grp'; sec.dataset.feature = feature;
     const h = document.createElement('h2'); h.className = 'grp-h';
     h.innerHTML = `${feMeta(feature).label} <span class="grp-n"></span>`;
+    const note = document.createElement('div'); note.className = 'grp-note'; note.hidden = true;
     const body = document.createElement('div'); body.className = 'grp-body';
-    sec.append(h, body);
+    sec.append(h, note, body);
     const order = feMeta(feature).order;
     const after = [...listEl.querySelectorAll('.grp')].find((s) => feMeta(s.dataset.feature).order > order);
     listEl.insertBefore(sec, after || null);
@@ -120,10 +122,23 @@ function ensureSection(feature) {
 }
 
 function updateSections() {
+  const cap = statusData.draftCap || 100;
   for (const sec of listEl.querySelectorAll('.grp')) {
     const n = sec.querySelectorAll('.card').length;
     if (n === 0) { sec.remove(); continue; }
     sec.querySelector('.grp-n').textContent = n;
+    // 상한 안내 — 이 feature의 (승인대기+미초안) 총합이 상한을 넘으면 문구 표시.
+    const fc = statusData.features?.[sec.dataset.feature] || {};
+    const pending = (fc.drafted || 0) + (fc.new || 0);
+    const note = sec.querySelector('.grp-note');
+    if (note) {
+      if (pending > cap) {
+        note.textContent = `🔒 남편이 일부러 ${cap}개로 제한했어요. 나머지(${pending - cap}건)는 나중에 다시 코딩해줄게요 🙏`;
+        note.hidden = false;
+      } else {
+        note.hidden = true;
+      }
+    }
   }
 }
 
@@ -230,6 +245,9 @@ async function refresh() {
 
 function renderStatus(st) {
   const b = st.bridge || {}; const c = st.counts || {};
+  statusData = { features: st.features || {}, draftCap: st.draftCap || 100, version: st.version || '' };
+  const av = document.getElementById('appver');
+  if (av) av.textContent = st.version ? `v${st.version}` : '';
   const dot = b.connected ? '<span class="dot on"></span>제출기 연결됨' : '<span class="dot off"></span>제출기 대기';
   const stop = b.dayHardStopped ? ' · ⛔ 일일제한' : '';
   statusEl.innerHTML = `${dot}${stop} · 대기 ${c.drafted || 0} · 승인 ${c.approved || 0} · 완료 ${c.done || 0}`;

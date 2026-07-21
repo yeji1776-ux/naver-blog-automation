@@ -29,6 +29,9 @@ main { padding:12px 12px calc(96px + env(safe-area-inset-bottom)); display:flex;
 .grp[hidden] { display:none; }
 .grp-h { margin:0; font-size:13px; font-weight:700; color:var(--sub); display:flex; align-items:center; gap:6px; padding:0 2px; }
 .grp-n { display:inline-flex; min-width:18px; height:18px; padding:0 5px; align-items:center; justify-content:center; background:var(--line); color:var(--sub); border-radius:9px; font-size:11px; }
+.grp-note { margin:2px 2px 2px; padding:8px 10px; background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; font-size:12px; color:#9a3412; line-height:1.45; }
+.grp-note[hidden] { display:none; }
+.appver { font-size:11px; font-weight:600; color:#a1a1aa; margin-left:2px; }
 
 .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
 .card .head { display:flex; align-items:center; justify-content:space-between; gap:8px; }

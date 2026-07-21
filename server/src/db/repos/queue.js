@@ -80,6 +80,30 @@ export function forApproval(limit = 100) {
   `).all(limit);
 }
 
+// 승인 대기 목록 — feature별 상한(각 최대 capPerFeature개)만 반환. 서비스 가볍게 유지용.
+export function forApprovalCapped(capPerFeature = 100) {
+  return getDb().prepare(`
+    SELECT * FROM (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY feature ORDER BY created_at DESC, id DESC) AS rn
+      FROM queue_item WHERE status = 'drafted'
+    ) WHERE rn <= ?
+    ORDER BY created_at DESC
+  `).all(capPerFeature);
+}
+
+// feature × status 별 개수. 웹앱 상한 안내/버전 표시용.
+export function countByFeatureStatus() {
+  const rows = getDb().prepare(`SELECT feature, status, COUNT(*) AS n FROM queue_item GROUP BY feature, status`).all();
+  const out = {};
+  for (const r of rows) { (out[r.feature] ||= {})[r.status] = r.n; }
+  return out;
+}
+
+// 특정 feature의 승인대기(drafted) 개수 — 초안화 상한 판단용.
+export function countDrafted(feature) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM queue_item WHERE feature = ? AND status = 'drafted'`).get(feature).n;
+}
+
 // 하레가 폰에서 승인 — edited(수정본) 저장 + status=approved.
 export function approve(id, editedText) {
   const db = getDb();

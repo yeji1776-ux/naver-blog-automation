@@ -23,8 +23,13 @@ function loadDotEnv() {
 }
 loadDotEnv();
 
+// 서비스 버전 — iMac 서버/기능 변경 시 여기서 올린다. 웹앱·/api/status에 표기돼
+// 어떤 버전이 도는지(업그레이드 헷갈림 방지) 확인 가능.
+export const APP_VERSION = '1.1.0';
+
 export const config = {
   root: ROOT,
+  version: APP_VERSION,
   dbPath: process.env.DB_PATH || path.join(ROOT, 'data', 'app.db'),
 
   // Gemini (초안 생성). draft 단계에서만 필요.

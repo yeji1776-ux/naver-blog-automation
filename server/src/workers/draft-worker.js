@@ -2,7 +2,7 @@
 //  friendfeed/visitback = 방문 댓글(buildVisitComment, 본문 읽고 공감)
 //  reply              = 내 글 답글(buildReplyToComment, 댓글에 답)
 // ⚠️ 방문 댓글엔 하레 1인칭 후기 말투 샘플 미주입(안 한 경험 지어냄 방지).
-import { needingDraft, setDraft, setStatus } from '../db/repos/queue.js';
+import { needingDraft, setDraft, setStatus, countDrafted } from '../db/repos/queue.js';
 import { fetchPostBody } from '../lib/naver-scrape.js';
 import { buildVisitComment, buildReplyToComment } from '../lib/prompts.js';
 import { generate } from '../lib/gemini.js';
@@ -68,21 +68,28 @@ export async function runDraftWorker({ limit = 50, feature = null } = {}) {
   return { candidates: rows.length, drafted, failed };
 }
 
-// 한 feature의 대기 'new'를 50개씩 배치로 전부 소진.
+// 서비스 가볍게 — feature별 "승인대기(drafted)" 상한. 초과분은 'new'로 남겨두고 초안화 보류.
+// (남편이 일부러 제한 — 이 값을 올리거나 없애면 나머지도 초안화됨. 웹앱에 안내 문구 표시.)
+export const DRAFT_CAP_PER_FEATURE = 100;
+
+// 상한 적용 대상(현재 활성 feature). null(전체) 요청 시 이 순서로 소진(답방 우선).
+const ACTIVE_FEATURES = ['visitback', 'reply'];
+
+// 한 feature의 'new'를 상한까지만 초안화(50개씩 배치). drafted가 이미 상한이면 아무것도 안 함.
 async function drainFeature(feature) {
-  let total = 0, again = true;
-  while (again) {
-    again = false;
-    const g = await runDraftWorker({ limit: 50, feature });
+  let total = 0;
+  while (true) {
+    const room = DRAFT_CAP_PER_FEATURE - countDrafted(feature);
+    if (room <= 0) break;                            // 상한 도달 — 나머지는 'new'로 보류
+    const g = await runDraftWorker({ limit: Math.min(50, room), feature });
     total += g.drafted;
-    if (g.candidates >= 50 && g.drafted > 0) again = true; // 상한만큼 찼으면 더 남았을 수 있음
+    if (g.drafted === 0) break;                      // 더 만들 것 없음
   }
   return total;
 }
 
-// 대기 중인 'new' 항목을 초안화. 동시 실행 방지(진행 중이면 요청을 모아 뒤이어 처리).
-// feature 지정(예: 'visitback') 시 그 feature를 먼저 소진 → reply 백로그에 막히지 않게.
-// null = 전체 소진. push(신규)와 on-demand 발견 완료 둘 다에서 호출.
+// 대기 'new'를 초안화(상한 준수). 동시 실행 방지(진행 중이면 요청을 모아 뒤이어 처리).
+// feature 지정 시 그것 먼저, null=전체(활성 feature 답방→댓글 순). push·발견완료 양쪽 호출.
 let _drafting = false;
 const _pending = new Set();
 export async function kickDraft(feature = null) {
@@ -92,11 +99,12 @@ export async function kickDraft(feature = null) {
   let total = 0;
   try {
     while (_pending.size) {
-      const feats = [..._pending];
+      const reqs = [..._pending];
       _pending.clear();
-      // 구체 feature 우선 소진, 그다음 전체(null).
-      for (const f of feats.filter((x) => x !== null)) total += await drainFeature(f);
-      if (feats.includes(null)) total += await drainFeature(null);
+      const order = [];
+      for (const f of reqs) if (f && !order.includes(f)) order.push(f);          // 구체 요청 우선
+      if (reqs.includes(null)) for (const f of ACTIVE_FEATURES) if (!order.includes(f)) order.push(f);
+      for (const f of order) total += await drainFeature(f);
     }
     if (total > 0) await notify(`📝 새 초안 ${total}건 대기 중. 폰에서 검수·승인해 주세요.`);
   } catch (e) {
