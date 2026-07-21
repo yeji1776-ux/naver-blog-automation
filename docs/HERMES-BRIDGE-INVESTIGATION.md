@@ -91,7 +91,20 @@ cd /Users/imac/dev/naver-blog-automation/server && npm run discover
 
 ---
 
-## 4. 열린 결정 (사용자 확인 필요)
-1. **텔레그램 창구/주체** — 팝콘(재호) 봇 + Automation에 "하레 블로그" 토픽 신설? / 기존 토픽 재사용? / 하레 본인 창구?
-2. **팝콘 권한 범위** — 모니터링만 / 실행 트리거(discover·draft·run)까지 / 승인·건너뛰기까지 텔레그램에서?
-3. **알림 방식** — B1 직접 발송 vs B2 팝콘 폴링.
+## 4. 결정 (2026-07-21 확정)
+1. **텔레그램 창구** — 팝콘 봇(@teo_eve_bot) + Automation 그룹에 **전용 토픽 "🌸 하레 블로그"(thread 2699) 신설.**
+2. **팝콘 권한** — **실행 트리거까지**(status·discover·draft·run + approve/skip). 승인 1차 경로는 폰 웹앱 유지.
+3. **알림 방식** — **B1 직접 발송** (서버 `notify()` → 2699).
+4. **기존 blog_watcher(thread 63)와의 관계** — **공존.** 주체·대상이 달라(기존=재호가 아내 글에 댓글 / 새것=하레가 지인·답글·답방) 충돌 없음. 별도 토픽 유지.
+
+## 5. 구현 완료 (2026-07-21)
+- **토픽 2699** 생성 + 전달 검증.
+- **`server/src/notify/telegram.js`** — `chatId:threadId` 파싱(`parseTelegramTarget`) 추가. 이 브랜치 커밋 + 라이브(main) 워킹트리 반영.
+- **라이브 `server/.env`** — `TELEGRAM_BOT_TOKEN`(@teo_eve_bot) + `TELEGRAM_CHAT_ID=-1003679807228:2699`.
+- **서버 재시작** — `im.jaeho.naver-blog-server` kickstart. `텔레그램: 설정됨` 로드 + 확장 브리지 재연결(`bridge.connected:true`) 확인. `notify()` end-to-end `{ok:true}`.
+- **팝콘 학습물** — 스킬 `~/.hermes/skills/software-development/t-hare-blog-server/`(자산 `my-ai-skills/hermes-skills/010`) + 서비스문서 `~/imac-dev/docs/services/naver-blog-automation.md` + `~/.hermes/workspace/AGENTS.md` 색인 1줄.
+
+### 남은 권장 후속
+- **브랜치 → main 병합**: 이 브랜치(`feat/hermes-telegram-bridge`)를 main에 병합해야 telegram.js 변경이 영속화된다(현재 라이브 서버는 동작 중이나, main 워킹트리에 unstaged로 적용된 상태 — main엔 별개 auth-gate WIP도 있음).
+- **수용 테스트**: 텔레그램 "🌸 하레 블로그" 토픽에서 "블로그 대기 몇 건?" 전송 → 팝콘 응답 확인(무응답 시 팝콘 @멘션).
+- **(선택) Notion 키 인벤토리**: @teo_eve_bot 토큰이 blog `server/.env`에도 저장됨 — "API 키/클라이언트 값 관리" DB의 해당 항목 Storage/Used By 갱신.
