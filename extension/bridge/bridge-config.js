@@ -11,7 +11,9 @@ export const BRIDGE_ENABLED_KEY = 'spike_bridge_enabled';
 // 마스터 킬스위치 — true면 storage(spike_bridge_enabled) 값과 무관하게
 // 브리지/동기화/쿠키릴레이/자동발견/offscreen 전부 OFF.
 // 스파이크를 다시 쓰려면 이 값을 false로 바꾸고 확장 리로드.
-export const BRIDGE_FORCE_OFF = true;
+// ⚠️ iMac(서버 상주) 배포에선 반드시 false — 와이프 노트북 스냅샷은 true(서버연동 끔).
+// 와이프 레포에서 pull할 때마다 이 줄은 충돌/재검토 대상(우리는 항상 false 유지).
+export const BRIDGE_FORCE_OFF = false;
 
 // 통합 서버 주소 — 확장과 서버가 같은 기기(iMac)에서 도므로 localhost 그대로.
 // (WS 제출 브리지 + HTTP 동기화 모두 8788 통합 서버. 0b 단독 스파이크는 8787이었음)
