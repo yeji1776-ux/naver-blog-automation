@@ -9,7 +9,14 @@
 <body>
   <header>
     <h1>하레 승인함</h1>
+    <div class="sub">댓글 관리 — 내 글 답글 · 답방</div>
     <div id="status" class="status">불러오는 중…</div>
+    <div class="discover">
+      <button class="disc-btn" data-feature="reply" type="button">🔍 새 답글 찾기</button>
+      <button class="disc-btn" data-feature="visitback" type="button">🔍 답방 찾기</button>
+    </div>
+    <div id="disc-status" class="disc-status" hidden></div>
+    <nav id="filters" class="filters" hidden></nav>
   </header>
   <main id="list"></main>
   <div id="empty" class="empty" hidden>대기 중인 초안이 없어요 🤍</div>

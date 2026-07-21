@@ -7,18 +7,23 @@ import { discoverReply } from './bridge/discover-reply.js';
 import { discoverVisitback } from './bridge/discover-visitback.js';
 import { DISCOVER_INTERVAL_MIN } from './bridge/bridge-config.js';
 
-// 답글 발견 → (그 결과로 채워진 reply_store에서) 답방 발견 순서로.
-// 백그라운드 탭을 여닫는 장시간(수십초~분) 작업이라 MV3 SW가 도중에 죽지 않도록
-// keepalive로 감싼다 — 그래야 setReplyStore/setVisitStore(저장)까지 완주해 동기화가 된다.
-async function runAutoDiscovery() {
+// 발견 실행 — feature: 'reply' | 'visitback' | 'all'.
+// 확장의 기존 발견 함수(정본)를 그대로 호출하되, 백그라운드 탭을 여닫는 장시간 작업이라
+// MV3 SW가 도중에 죽지 않도록 keepalive로 감싼다(setReplyStore/setVisitStore까지 완주 보장).
+// 'all'은 답글→답방 순서(답방은 답글이 채운 reply_store를 읽으므로).
+async function runDiscovery(feature = 'all') {
   startKeepAlive();
+  const out = {};
   try {
-    await discoverReply();
-    await discoverVisitback();
+    if (feature === 'reply' || feature === 'all') out.reply = await discoverReply();
+    if (feature === 'visitback' || feature === 'all') out.visitback = await discoverVisitback();
   } finally {
     stopKeepAlive();
   }
+  return out;
 }
+// 주기 알람용 — 둘 다.
+async function runAutoDiscovery() { return runDiscovery('all'); }
 
 // 액션 아이콘 클릭 시 사이드 패널 열기
 chrome.runtime.onInstalled.addListener(async () => {
@@ -72,6 +77,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     ensureOffscreen(); initSync(); syncTick(); runAutoDiscovery();
     sendResponse?.({ ok: true });
     return false;
+  }
+  // 웹앱 → 서버 → offscreen(WS) → 여기: on-demand 발견 요청. 정본 발견 함수를 실행하고 결과 회신.
+  if (msg?.type === 'BRIDGE_DISCOVER') {
+    runDiscovery(msg.feature)
+      .then((r) => sendResponse?.({ ok: true, result: r }))
+      .catch((e) => sendResponse?.({ ok: false, reason: e.message }));
+    return true; // 비동기 응답
   }
   // 브리지 메시지(offscreen → SW)는 비동기 응답이므로 true 반환.
   if (msg?.type === 'BRIDGE_SUBMIT' || msg?.type === 'BRIDGE_CANCEL') {

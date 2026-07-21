@@ -56,6 +56,17 @@ async function onMessage(raw) {
     return;
   }
 
+  // 웹앱 → 서버 → 여기: on-demand 발견. SW에 위임(정본 발견 함수 실행) 후 결과를 서버로 회신.
+  if (msg.type === 'discover.run') {
+    const feature = msg.feature || 'all';
+    log('discover.run 수신', feature);
+    send({ type: 'discover.ack', feature });
+    const result = await delegateToSW({ type: 'BRIDGE_DISCOVER', feature });
+    log('discover 완료', feature, result);
+    send({ type: 'discover.result', feature, ...result });
+    return;
+  }
+
   if (msg.type === 'ping') { send({ type: 'pong', t: msg.t }); return; }
 }
 

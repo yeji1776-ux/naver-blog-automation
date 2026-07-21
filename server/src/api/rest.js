@@ -1,25 +1,101 @@
 // REST API + 모바일 웹앱 정적 서빙. 인증은 앞단 CF Access가 담당(여기선 무인증).
 import express from 'express';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 import { forApproval, getById, approve, setStatus, countByStatus, recent } from '../db/repos/queue.js';
 import { applyPush, pullSince } from '../db/repos/sync.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
-import { runDraftWorker } from '../workers/draft-worker.js';
-import { notify } from '../notify/telegram.js';
-import { kickDispatch, bridgeStatus } from './ws.js';
+import { kickDraft } from '../workers/draft-worker.js';
+import { kickDispatch, bridgeStatus, requestDiscover } from './ws.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(config.root, 'web');
+
+// ── 인증 게이트 (모바일 웹앱) ───────────────────────────────────────
+// CF 터널(외부) 접속에만 비밀번호를 요구한다. 로컬/확장(127.0.0.1 직결, Cf-Ray 없음)은 신뢰.
+const AUTH_COOKIE = 'hb_auth';
+const AUTH_TOKEN = config.appPassword
+  ? crypto.createHash('sha256').update('hare-blog:' + config.appPassword).digest('hex')
+  : '';
+
+function viaTunnel(req) {
+  const h = req.headers || {};
+  return !!(h['cf-ray'] || h['cf-connecting-ip']);
+}
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers?.cookie;
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function isAuthed(req) {
+  return !!AUTH_TOKEN && parseCookies(req)[AUTH_COOKIE] === AUTH_TOKEN;
+}
+
+const LOGIN_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>하레 승인함 · 로그인</title>
+<style>body{font-family:-apple-system,system-ui,"Apple SD Gothic Neo",sans-serif;background:#f0f9ff;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
+.box{background:#fff;padding:28px 24px;border-radius:18px;box-shadow:0 8px 30px rgba(2,132,199,.15);width:min(90vw,320px);text-align:center}
+h1{font-size:19px;margin:0 0 4px;color:#0c4a6e}p{color:#64748b;font-size:13px;margin:0 0 18px}
+input{width:100%;box-sizing:border-box;padding:12px;font-size:20px;text-align:center;letter-spacing:.25em;border:1px solid #bae6fd;border-radius:12px;margin-bottom:12px}
+button{width:100%;padding:12px;font-size:15px;font-weight:600;color:#fff;background:#0ea5e9;border:0;border-radius:12px}
+.err{color:#e11d48;font-size:13px;min-height:18px;margin-top:8px}</style></head>
+<body><form class="box" onsubmit="return go(event)">
+<h1>하레 승인함</h1><p>비밀번호를 입력해 주세요</p>
+<input id="pw" type="password" inputmode="text" autocomplete="current-password" autofocus>
+<button type="submit">들어가기</button><div class="err" id="err"></div>
+<script>async function go(e){e.preventDefault();var pw=document.getElementById('pw').value;
+var r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:pw})});
+if(r.ok){location.replace('/')}else{document.getElementById('err').textContent='비밀번호가 틀렸어요';document.getElementById('pw').value=''}return false}</script>
+</form></body></html>`;
 
 export function buildApp() {
   const app = express();
   app.use(express.json({ limit: '25mb' })); // 초기 동기화 import는 확장 저장소 전체라 클 수 있음
 
+  // 로그인 — 올바른 비밀번호면 인증 쿠키 발급(외부 접속용).
+  app.post('/api/login', (req, res) => {
+    if (!config.appPassword) return res.json({ ok: true });
+    if (String(req.body?.password || '') !== config.appPassword) {
+      return res.status(401).json({ error: 'bad-password' });
+    }
+    res.setHeader('Set-Cookie',
+      `${AUTH_COOKIE}=${AUTH_TOKEN}; HttpOnly; Path=/; Max-Age=15552000; SameSite=Lax`);
+    res.json({ ok: true });
+  });
+
+  // 인증 게이트 — CF 터널(외부) 접속에만 비밀번호 요구. 로컬/확장(직결)은 통과.
+  app.use((req, res, next) => {
+    if (!config.appPassword) return next();      // 게이트 OFF(비번 미설정)
+    if (!viaTunnel(req)) return next();           // 로컬/확장 신뢰
+    if (req.path === '/api/login' || isAuthed(req)) return next();
+    if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'auth-required' });
+    res.status(401).type('html').send(LOGIN_HTML);  // 웹앱 페이지 → 로그인 화면
+  });
+
   // 상태 요약
   app.get('/api/status', (_req, res) => {
     res.json({ counts: countByStatus(), bridge: bridgeStatus() });
+  });
+
+  // 웹앱 → on-demand 발견 요청. body: { feature: 'reply'|'visitback'|'all' }
+  // 확장의 정본 발견 함수를 WS로 원격 실행시킨다(발견은 확장에서 수 분 비동기 진행 →
+  // 완료 시 push → 자동 초안화 → 이 큐에 등장). 연결 없으면 503.
+  app.post('/api/discover', (req, res) => {
+    const feature = ['reply', 'visitback', 'all'].includes(req.body?.feature) ? req.body.feature : 'all';
+    // 이미 쌓인 해당 feature의 'new' 백로그를 즉시 초안화 시작(발견 완료를 안 기다리고).
+    kickDraft(feature === 'all' ? null : feature);
+    const r = requestDiscover(feature); // 새 발견도 요청(완료 시 또 초안화).
+    if (!r.ok) return res.status(r.reason === 'ext-disconnected' ? 503 : 500).json(r);
+    res.json(r);
   });
 
   // 승인 대기(초안 완료) 목록
@@ -79,12 +155,8 @@ export function buildApp() {
     const records = Array.isArray(req.body?.records) ? req.body.records : [];
     const { applied, projectedNew } = applyPush(records);
     res.json({ ok: true, applied, projectedNew });
-    // 새 큐 항목이 생겼으면(reply/visitback 등) 초안 생성을 비동기로 트리거.
-    if (projectedNew > 0) {
-      runDraftWorker()
-        .then((r) => { if (r.drafted > 0) notify(`📝 새 초안 ${r.drafted}건 대기 중. 폰에서 검수·승인해 주세요.`); })
-        .catch((e) => console.warn('[draft trigger]', e.message));
-    }
+    // 새 큐 항목이 생겼으면(reply/visitback 등) 대기 초안을 비동기로 소진(중복 실행 방지 내장).
+    if (projectedNew > 0) kickDraft();
   });
 
   // 서버 → 확장 pull. ?since=<updatedAt cursor>

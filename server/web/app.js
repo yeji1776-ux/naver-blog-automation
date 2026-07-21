@@ -1,11 +1,27 @@
-// 하레 승인함 — 초안 목록 조회 → 수정 → 승인/건너뛰기 (개별 + 선택/일괄).
+// 하레 승인함 — 댓글 초안(답글·답방)을 종류별로 묶어 보여주고 수정 → 승인/건너뛰기.
+// 8초 폴링 중에도 편집 내용 보존(증분 렌더). 필터는 섹션 숨김(제거 아님)이라 편집 유지.
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
 const statusEl = document.getElementById('status');
+const filtersEl = document.getElementById('filters');
 const barEl = document.getElementById('bar');
 const selAllEl = document.getElementById('selall');
 const approveSelEl = document.getElementById('approveSel');
 const skipSelEl = document.getElementById('skipSel');
+const discEl = document.querySelector('.discover');
+const discStatusEl = document.getElementById('disc-status');
+
+// 기능(feature) 메타 — 라벨/짧은칩/정렬순서. 답방을 주로 쓰므로 답방을 맨 위(order 1)로.
+const FEATURES = {
+  visitback:  { label: '답방',       short: '답방', order: 1 },
+  reply:      { label: '내 글 답글', short: '답글', order: 2 },
+  friendfeed: { label: '지인 새글',  short: '지인', order: 3 },
+  neighbor:   { label: '이웃 새글',  short: '이웃', order: 4 },
+};
+const feMeta = (f) => FEATURES[f] || { label: f, short: f, order: 9 };
+
+let activeFilter = 'all';
+let userPickedFilter = false; // 사용자가 필터 칩을 직접 눌렀는지(누르기 전엔 답방 기본).
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -23,21 +39,23 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 1600);
 }
 
-function labelFeature(f) {
-  return { friendfeed: '지인 새글', neighbor: '이웃 새글', visitback: '답방', reply: '내 글 답글' }[f] || f;
-}
-
+// ── 카드/섹션 조회 헬퍼 ─────────────────────────────────
 function cards() { return [...listEl.querySelectorAll('.card')]; }
-function selectedCards() { return cards().filter((c) => c.querySelector('.sel')?.checked); }
+function visibleCards() { return cards().filter((c) => !c.closest('.grp')?.hidden); }
+function selectedCards() { return visibleCards().filter((c) => c.querySelector('.sel')?.checked); }
 
 function card(item) {
   const el = document.createElement('article');
   el.className = 'card';
   el.dataset.id = item.id;
+  el.dataset.feature = item.feature;
 
   const head = document.createElement('div'); head.className = 'head';
   const who = document.createElement('div'); who.className = 'who';
-  who.textContent = `${item.userName || item.blogId || ''} · ${labelFeature(item.feature)}`;
+  const tag = document.createElement('span'); tag.className = 'tag'; tag.dataset.feature = item.feature;
+  tag.textContent = feMeta(item.feature).short;
+  const name = document.createElement('span'); name.textContent = item.userName || item.blogId || '';
+  who.append(tag, name);
   const chk = document.createElement('input'); chk.type = 'checkbox'; chk.className = 'sel';
   chk.onchange = updateBar;
   head.append(who, chk);
@@ -45,6 +63,13 @@ function card(item) {
   const title = document.createElement('a'); title.className = 'title';
   title.href = item.targetUrl || '#'; title.target = '_blank'; title.rel = 'noopener';
   title.textContent = item.title || '(제목 없음)';
+  // 답글은 상대 댓글 원문(brief)을 맥락으로 보여준다.
+  const el2 = [head, title];
+  if (item.feature === 'reply' && item.brief) {
+    const q = document.createElement('div'); q.className = 'brief';
+    q.textContent = item.brief;
+    el2.push(q);
+  }
   const ta = document.createElement('textarea'); ta.className = 'draft';
   ta.value = item.edited || item.draft || '';
   const row = document.createElement('div'); row.className = 'row';
@@ -54,7 +79,7 @@ function card(item) {
   skip.onclick = () => act(el, `/api/item/${encodeURIComponent(item.id)}/skip`, {}, '건너뜀');
   row.append(approve, skip);
 
-  el.append(head, title, ta, row);
+  el.append(...el2, ta, row);
   return el;
 }
 
@@ -72,14 +97,69 @@ async function act(el, path, body, okMsg) {
 }
 
 function finishRemoval() {
-  emptyEl.hidden = listEl.children.length > 0;
+  updateSections();
+  emptyEl.hidden = cards().length > 0;
+  updateBar();
+}
+
+// ── 섹션(기능별 그룹) 관리 ──────────────────────────────
+function ensureSection(feature) {
+  let sec = listEl.querySelector(`.grp[data-feature="${feature}"]`);
+  if (!sec) {
+    sec = document.createElement('section');
+    sec.className = 'grp'; sec.dataset.feature = feature;
+    const h = document.createElement('h2'); h.className = 'grp-h';
+    h.innerHTML = `${feMeta(feature).label} <span class="grp-n"></span>`;
+    const body = document.createElement('div'); body.className = 'grp-body';
+    sec.append(h, body);
+    const order = feMeta(feature).order;
+    const after = [...listEl.querySelectorAll('.grp')].find((s) => feMeta(s.dataset.feature).order > order);
+    listEl.insertBefore(sec, after || null);
+  }
+  return sec.querySelector('.grp-body');
+}
+
+function updateSections() {
+  for (const sec of listEl.querySelectorAll('.grp')) {
+    const n = sec.querySelectorAll('.card').length;
+    if (n === 0) { sec.remove(); continue; }
+    sec.querySelector('.grp-n').textContent = n;
+  }
+}
+
+// ── 필터 칩 ─────────────────────────────────────────────
+function renderFilters(byFeat) {
+  const total = [...byFeat.values()].reduce((s, a) => s + a.length, 0);
+  const feats = [...byFeat.keys()].sort((a, b) => feMeta(a).order - feMeta(b).order);
+  // 직접 필터를 고르기 전엔 답방을 기본으로(답방이 있으면). 답방을 주로 쓰므로.
+  if (!userPickedFilter && byFeat.has('visitback')) activeFilter = 'visitback';
+  if (activeFilter !== 'all' && !byFeat.has(activeFilter)) activeFilter = 'all';
+  filtersEl.hidden = feats.length < 2; // 한 종류뿐이면 필터 숨김
+  const chips = [['all', '전체', total], ...feats.map((f) => [f, feMeta(f).short, byFeat.get(f).length])];
+  filtersEl.innerHTML = '';
+  for (const [key, label, n] of chips) {
+    const b = document.createElement('button');
+    b.className = 'chip' + (activeFilter === key ? ' on' : '');
+    b.dataset.key = key;
+    b.textContent = `${label} ${n}`;
+    b.onclick = () => { activeFilter = key; userPickedFilter = true; applyFilter(); syncChipState(); };
+    filtersEl.appendChild(b);
+  }
+}
+function syncChipState() {
+  for (const b of filtersEl.querySelectorAll('.chip')) b.classList.toggle('on', b.dataset.key === activeFilter);
+}
+function applyFilter() {
+  for (const sec of listEl.querySelectorAll('.grp')) {
+    sec.hidden = !(activeFilter === 'all' || sec.dataset.feature === activeFilter);
+  }
   updateBar();
 }
 
 // ── 선택/일괄 ───────────────────────────────────────────
 function updateBar() {
   const sel = selectedCards();
-  const total = cards().length;
+  const total = visibleCards().length;
   barEl.hidden = total === 0;
   approveSelEl.textContent = `선택 승인 (${sel.length})`;
   approveSelEl.disabled = sel.length === 0;
@@ -90,7 +170,7 @@ function updateBar() {
 
 selAllEl.onchange = () => {
   const on = selAllEl.checked;
-  for (const c of cards()) { const cb = c.querySelector('.sel'); if (cb) cb.checked = on; }
+  for (const c of visibleCards()) { const cb = c.querySelector('.sel'); if (cb) cb.checked = on; }
   updateBar();
 };
 
@@ -125,11 +205,23 @@ async function refresh() {
   try {
     const [{ items }, st] = await Promise.all([api('/api/queue'), api('/api/status')]);
     renderStatus(st);
-    const existing = new Set(cards().map((c) => c.dataset.id));
+    const byFeat = new Map();
+    for (const it of items) {
+      if (!byFeat.has(it.feature)) byFeat.set(it.feature, []);
+      byFeat.get(it.feature).push(it);
+    }
+
     const incoming = new Set(items.map((i) => i.id));
     for (const c of cards()) if (!incoming.has(c.dataset.id)) c.remove(); // 사라진 것 제거
-    for (const item of items) if (!existing.has(item.id)) listEl.appendChild(card(item)); // 새 것만 추가(편집 보존)
-    emptyEl.hidden = listEl.children.length > 0;
+    const existing = new Set(cards().map((c) => c.dataset.id));
+    for (const f of [...byFeat.keys()].sort((a, b) => feMeta(a).order - feMeta(b).order)) {
+      const body = ensureSection(f);
+      for (const it of byFeat.get(f)) if (!existing.has(it.id)) body.appendChild(card(it)); // 새 것만 추가(편집 보존)
+    }
+    updateSections();
+    renderFilters(byFeat);
+    applyFilter();
+    emptyEl.hidden = cards().length > 0;
     updateBar();
   } catch (e) {
     statusEl.textContent = `연결 오류: ${e.message}`;
@@ -141,7 +233,49 @@ function renderStatus(st) {
   const dot = b.connected ? '<span class="dot on"></span>제출기 연결됨' : '<span class="dot off"></span>제출기 대기';
   const stop = b.dayHardStopped ? ' · ⛔ 일일제한' : '';
   statusEl.innerHTML = `${dot}${stop} · 대기 ${c.drafted || 0} · 승인 ${c.approved || 0} · 완료 ${c.done || 0}`;
+  renderDiscover(b.discover, b.connected);
 }
+
+// ── on-demand 발견 (폰에서 요청) ────────────────────────
+const FEAT_KO = { reply: '새 답글', visitback: '답방', all: '댓글' };
+function renderDiscover(d, connected) {
+  const running = !!d?.running;
+  for (const btn of document.querySelectorAll('.disc-btn')) btn.disabled = !connected || running;
+  if (running) {
+    discStatusEl.textContent = `🔍 ${FEAT_KO[d.feature] || '댓글'} 찾는 중… (1~2분, 끝나면 아래에 올라와요)`;
+    discStatusEl.hidden = false;
+  } else if (!connected) {
+    discStatusEl.textContent = '⚠️ 하레봇 크롬(확장)이 연결돼야 발견할 수 있어요';
+    discStatusEl.hidden = false;
+  } else if (d?.last) {
+    const t = new Date(d.last.at);
+    const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    const parts = [];
+    if (d.last.reply) parts.push(`답글 댓글 ${d.last.reply.comments ?? 0}`);
+    if (d.last.visitback) parts.push(`답방 ${d.last.visitback.commenters ?? 0}명`);
+    discStatusEl.textContent = d.last.ok
+      ? `✓ 마지막 발견 ${hm}${parts.length ? ` · ${parts.join(' · ')}` : ''}`
+      : `✕ 마지막 발견 실패 ${hm}`;
+    discStatusEl.hidden = false;
+  } else {
+    discStatusEl.hidden = true;
+  }
+}
+
+discEl?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.disc-btn');
+  if (!btn || btn.disabled) return;
+  const feature = btn.dataset.feature;
+  for (const b of document.querySelectorAll('.disc-btn')) b.disabled = true; // 즉시 비활성(중복요청 방지)
+  try {
+    await jpost('/api/discover', { feature });
+    toast(`${FEAT_KO[feature] || '댓글'} 찾는 중… 잠시 후 새 초안이 올라와요`);
+  } catch (err) {
+    toast(String(err.message).includes('503') ? '하레봇 크롬(확장) 연결 안 됨' : `요청 실패: ${err.message}`);
+  } finally {
+    refresh(); // 서버 상태(running=true) 즉시 반영
+  }
+});
 
 refresh();
 setInterval(refresh, 8000);

@@ -50,6 +50,10 @@ export const config = {
   // 텔레그램 알림(선택). 없으면 콘솔로만.
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
   telegramChatId: process.env.TELEGRAM_CHAT_ID || '',
+
+  // 모바일 웹앱 비밀번호. CF 터널(외부) 접속에만 요구하고, 로컬/확장(127.0.0.1 직결)은 무인증.
+  // 비워두면 게이트 OFF(무인증) — 외부 노출 시엔 반드시 설정할 것.
+  appPassword: process.env.APP_PASSWORD || '',
 };
 
 export function requireGemini() {

@@ -30,7 +30,15 @@ export function upsertNew(item) {
   return { inserted: true };
 }
 
-export function needingDraft(limit = 50) {
+export function needingDraft(limit = 50, feature = null) {
+  if (feature) {
+    return getDb().prepare(`
+      SELECT * FROM queue_item
+      WHERE status = 'new' AND (draft IS NULL OR draft = '') AND feature = ?
+      ORDER BY created_at ASC
+      LIMIT ?
+    `).all(feature, limit);
+  }
   return getDb().prepare(`
     SELECT * FROM queue_item
     WHERE status = 'new' AND (draft IS NULL OR draft = '')

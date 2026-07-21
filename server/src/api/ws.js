@@ -7,11 +7,14 @@ import {
   nextApproved, markSubmitting, markDone, markFailed, requeueApproved, getById,
 } from '../db/repos/queue.js';
 import { notify } from '../notify/telegram.js';
+import { kickDraft } from '../workers/draft-worker.js';
 
 let extSocket = null;      // 현재 확장 연결(단일)
 let busy = false;          // 제출 1건 진행 중
 let pending = null;        // { jobId, id, timer }
 let dayHardStopped = false; // 일일 하드리밋 도달 시 중단
+// on-demand 발견 상태(웹앱 표시용). running: 진행중, last: 마지막 결과 요약.
+let discover = { running: false, feature: null, startedAt: 0, timer: null, last: null };
 
 function log(...a) { console.log('[ws]', ...a); }
 function send(obj) {
@@ -69,6 +72,25 @@ function finishJob() {
   setTimeout(kickDispatch, config.submitGapMs);
 }
 
+// 웹앱 → 서버 → 확장: on-demand 발견 요청. 확장의 정본 발견 함수를 원격 실행시킨다.
+// feature: 'reply' | 'visitback' | 'all'. 즉시 반환(발견은 확장에서 수 분 비동기 진행).
+export function requestDiscover(feature = 'all') {
+  if (!extSocket || extSocket.readyState !== 1) return { ok: false, reason: 'ext-disconnected' };
+  if (discover.timer) clearTimeout(discover.timer);
+  discover = {
+    running: true, feature, startedAt: Date.now(), last: discover.last,
+    // 안전장치: 확장이 결과를 안 돌려주면 6분 후 진행중 해제.
+    timer: setTimeout(() => { discover = { ...discover, running: false, timer: null }; }, 6 * 60 * 1000),
+  };
+  if (!send({ type: 'discover.run', feature })) {
+    if (discover.timer) clearTimeout(discover.timer);
+    discover = { ...discover, running: false, timer: null };
+    return { ok: false, reason: 'send-failed' };
+  }
+  log(`→ discover.run (${feature})`);
+  return { ok: true, feature };
+}
+
 function onResult(msg) {
   if (!pending || msg.jobId !== pending.jobId) return; // 짝 안 맞는 결과 무시
   const id = pending.id;
@@ -94,8 +116,22 @@ function onResult(msg) {
   finishJob();
 }
 
+// CF 터널을 거친 요청은 Cf-Ray 헤더가 붙는다. /bridge는 iMac 로컬 확장 전용이므로
+// 터널(외부) 업그레이드는 거부 — 로컬 직결(확장)만 허용.
+function isTunneled(req) {
+  const h = req.headers || {};
+  return !!(h['cf-ray'] || h['cf-connecting-ip']);
+}
+
 export function attachBridge(httpServer) {
-  const wss = new WebSocketServer({ server: httpServer, path: '/bridge' });
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: '/bridge',
+    verifyClient: (info, cb) => {
+      if (isTunneled(info.req)) { log('외부(터널) /bridge 접속 거부'); cb(false, 403, 'Forbidden'); return; }
+      cb(true);
+    },
+  });
   wss.on('connection', (ws) => {
     log('확장 연결됨');
     extSocket = ws;
@@ -104,6 +140,20 @@ export function attachBridge(httpServer) {
       if (msg.type === 'hello') { log('hello', msg.role); dayHardStopped = false; kickDispatch(); return; }
       if (msg.type === 'submit.ack') { log(`ack ${msg.jobId}`); return; }
       if (msg.type === 'submit.result') { onResult(msg); return; }
+      if (msg.type === 'discover.ack') { log(`discover.ack (${msg.feature})`); return; }
+      if (msg.type === 'discover.result') {
+        if (discover.timer) clearTimeout(discover.timer);
+        const r = msg.result || {};
+        const summary = {
+          at: Date.now(), feature: msg.feature, ok: !!msg.ok,
+          reply: r.reply || null, visitback: r.visitback || null, reason: msg.reason || null,
+        };
+        log(`discover.result (${msg.feature})`, msg.ok ? 'ok' : `실패:${msg.reason || ''}`);
+        discover = { running: false, feature: msg.feature, startedAt: discover.startedAt, timer: null, last: summary };
+        // 발견으로 새로 생긴/기존에 밀린 'new' 항목을 초안화 → 웹앱 승인함에 등장.
+        kickDraft();
+        return;
+      }
       if (msg.type === 'pong') return;
     });
     ws.on('close', () => {
@@ -124,7 +174,10 @@ function finishJobSilent() {
 }
 
 export function bridgeStatus() {
-  return { connected: !!(extSocket && extSocket.readyState === 1), busy, dayHardStopped };
+  return {
+    connected: !!(extSocket && extSocket.readyState === 1), busy, dayHardStopped,
+    discover: { running: discover.running, feature: discover.feature, last: discover.last },
+  };
 }
 
 export function resetDayStop() { dayHardStopped = false; }
