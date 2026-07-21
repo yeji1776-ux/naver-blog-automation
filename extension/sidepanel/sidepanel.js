@@ -17,6 +17,10 @@ const TAB_PAGES = {
 
 const container = document.getElementById('sp-frames');
 const tabs = document.querySelectorAll('.sp-tab');
+
+// 확장 버전 표기(형상관리) — manifest.json의 version이 정본. 웹앱/서버 버전과 별개.
+const _verEl = document.getElementById('sp-ver');
+if (_verEl) _verEl.textContent = 'v' + chrome.runtime.getManifest().version;
 // 탭별 iframe을 한 번 만들면 계속 살려둔다. (src 교체 X → 백그라운드에서도 작업 유지)
 const frames = {};
 

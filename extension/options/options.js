@@ -1,6 +1,12 @@
 import { getSettings, saveSettings, getBatchPacing, setBatchPacing, getHiddenTabs, setHiddenTabs } from '../lib/settings.js';
 import { generate } from '../lib/gemini.js';
 
+// 확장 버전 표기(형상관리) — manifest.json의 version이 정본. 웹앱/서버 버전과 별개로 관리.
+{
+  const el = document.getElementById('extVersion');
+  if (el) el.textContent = '하레 블로그 도우미 v' + chrome.runtime.getManifest().version;
+}
+
 // 사이드패널 탭 정의 — sidepanel.html의 data-tab과 동일하게 유지할 것.
 const TAB_DEFS = [
   { name: 'draft', label: '초안 작성' },
