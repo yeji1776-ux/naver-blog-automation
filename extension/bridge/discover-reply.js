@@ -43,7 +43,12 @@ function mergeScrapedComments(existing, scraped) {
   });
 }
 
+// 한 글 스크랩 상한(ms) — cbox 페이지가 많은 인기글이 스크랩을 무한정 붙들어
+// 발견 전체(running 플래그)를 막지 않도록. 초과 시 null 반환 → 호출측이 기존 댓글 보존.
+const SCRAPE_BUDGET_MS = 40000;
+
 // 백그라운드 탭으로 PostView 로드 → cbox 스크래퍼 주입 → 댓글 수집 → 탭 닫기.
+// 반환: 댓글 배열(성공, 0건이면 []) | null(실패·타임아웃 → 기존 보존 신호)
 async function scrapeCommentsViaTab(myBlogId, logNo) {
   const url = postViewUrl(myBlogId, logNo);
   let tab = null;
@@ -57,16 +62,20 @@ async function scrapeCommentsViaTab(myBlogId, logNo) {
       setTimeout(() => { chrome.tabs.onUpdated.removeListener(fn); resolve(); }, 15000);
     });
     await new Promise((r) => setTimeout(r, 800));
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, allFrames: true },
-      func: scrapeCommentsPageScript,
-      args: [myBlogId],
-    });
+    // executeScript에 상한 경쟁 — 초과하면 reject → catch로. (finally의 tab 제거가 주입 스크립트도 중단)
+    const results = await Promise.race([
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        func: scrapeCommentsPageScript,
+        args: [myBlogId],
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`scrape-timeout(${SCRAPE_BUDGET_MS}ms)`)), SCRAPE_BUDGET_MS)),
+    ]);
     const ok = results.find((r) => r.result?.ok);
     return ok?.result?.comments || [];
   } catch (e) {
     log('scrape 실패', logNo, e.message);
-    return [];
+    return null; // 실패·타임아웃 — 기존 댓글 덮어쓰지 않도록 null.
   } finally {
     if (tab?.id) { try { await chrome.tabs.remove(tab.id); } catch (_) {} }
   }
@@ -92,13 +101,17 @@ export async function discoverReply() {
         fetchPostInfo(myBlogId, p.logNo).catch(() => null),
         scrapeCommentsViaTab(myBlogId, p.logNo),
       ]);
-      scrapedComments += comments.length;
       const prev = store[p.logNo];
+      // 스크랩 실패·타임아웃(null)이면 기존 댓글 보존(덮어쓰지 않음).
+      const merged = comments === null
+        ? (prev?.comments || [])
+        : mergeScrapedComments(prev?.comments, comments);
+      scrapedComments += (comments?.length || 0);
       store[p.logNo] = {
         post: { title: p.title, link: p.link, logNo: p.logNo },
         summary: `${p.title}\n\n${summarizeBody(info?.body || '')}`,
         fetchedAt: Date.now(),
-        comments: mergeScrapedComments(prev?.comments, comments),
+        comments: merged,
       };
     }
     await setReplyStore(store); // → onChanged → 동기화 → 서버 투영
