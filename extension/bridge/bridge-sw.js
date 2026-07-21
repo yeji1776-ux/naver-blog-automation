@@ -16,17 +16,22 @@ import { KEEPALIVE_INTERVAL_MS, isBridgeEnabled } from './bridge-config.js';
 
 let runningTabId = null;
 let keepAliveTimer = null;
+let keepAliveRefs = 0;
 
 function log(...a) { console.log('[bridge/sw]', ...a); }
 
 // keepalive: 주기적 chrome API 호출로 SW 유휴 타이머를 리셋.
-function startKeepAlive() {
-  stopKeepAlive();
+// 참조 카운트 — 제출·자동발견이 동시에 잡아도 마지막 사용자가 끝낼 때만 정지한다.
+export function startKeepAlive() {
+  keepAliveRefs++;
+  if (keepAliveTimer) return;
   keepAliveTimer = setInterval(() => {
     chrome.runtime.getPlatformInfo(() => void chrome.runtime.lastError);
   }, KEEPALIVE_INTERVAL_MS);
 }
-function stopKeepAlive() {
+export function stopKeepAlive() {
+  keepAliveRefs = Math.max(0, keepAliveRefs - 1);
+  if (keepAliveRefs > 0) return;
   if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
 }
 
