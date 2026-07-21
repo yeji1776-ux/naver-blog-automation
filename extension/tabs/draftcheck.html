@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>초안 분석 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+  <style>
+    body { overflow: auto; }
+    .az-wrap { display: flex; flex-direction: column; gap: 12px; }
+    .az-card { border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; padding: 12px; }
+    .az-card h3 { margin: 0 0 8px; font-size: 13px; color: #18181b; display: flex; align-items: center; gap: 6px; }
+    .az-mode { display: flex; gap: 6px; margin-bottom: 8px; }
+    .az-mode button {
+      flex: 1; padding: 7px; font-size: 12px; font-family: inherit; cursor: pointer;
+      border: 1px solid #d4d4d8; background: #f4f4f5; color: #52525b; border-radius: 6px;
+    }
+    .az-mode button.active { background: #18181b; color: #fff; border-color: #18181b; font-weight: 600; }
+    textarea#az-text {
+      width: 100%; min-height: 160px; resize: vertical; padding: 10px; font-size: 13px;
+      font-family: inherit; line-height: 1.6; border: 1px solid #d4d4d8; border-radius: 6px;
+    }
+    .az-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .az-row input[type="text"] {
+      flex: 1; min-width: 0; padding: 8px 10px; font-size: 13px; font-family: inherit;
+      border: 1px solid #d4d4d8; border-radius: 6px;
+    }
+    .az-btn {
+      padding: 8px 12px; font-size: 12px; font-family: inherit; cursor: pointer;
+      border: 1px solid #d4d4d8; background: #fff; color: #3f3f46; border-radius: 6px;
+    }
+    .az-btn.small { padding: 6px 9px; font-size: 11px; }
+    .az-btn-primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600; }
+    .az-btn-primary:disabled { opacity: .5; cursor: default; }
+    .az-opt { font-size: 12px; color: #52525b; display: flex; align-items: center; gap: 5px; }
+    .hidden { display: none !important; }
+
+    .az-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .az-stat { border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; padding: 14px; text-align: center; }
+    .az-stat .v { font-size: 24px; font-weight: 700; color: #18181b; }
+    .az-stat .l { font-size: 11px; color: #71717a; margin-top: 2px; }
+
+    .az-diag { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media (max-width: 460px) { .az-diag, .az-summary { grid-template-columns: 1fr; } }
+    .diag {
+      border: 1px solid #e4e4e7; border-radius: 8px; padding: 10px 12px; background: #fff;
+      border-left-width: 4px;
+    }
+    .diag.pass { border-left-color: #16a34a; }
+    .diag.warn { border-left-color: #d97706; background: #fffbeb; }
+    .diag.fail { border-left-color: #dc2626; background: #fef2f2; }
+    .diag .top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; color: #27272a; }
+    .diag .val { font-size: 13px; font-weight: 700; }
+    .diag.pass .val { color: #16a34a; }
+    .diag.warn .val { color: #d97706; }
+    .diag.fail .val { color: #dc2626; }
+    .diag .desc { font-size: 11px; color: #71717a; margin-top: 3px; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      font-size: 12px; padding: 4px 9px; border-radius: 14px; background: #f4f4f5; color: #3f3f46;
+      border: 1px solid #e4e4e7;
+    }
+    .chip b { color: #2563eb; margin-left: 4px; }
+    .chip.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+    .chip.key { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+    .az-list { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+    .az-list li { padding: 5px 0; border-bottom: 1px solid #f4f4f5; word-break: break-all; }
+    .az-list li:last-child { border-bottom: none; }
+    .az-list li .tag { font-size: 10px; padding: 1px 6px; border-radius: 8px; margin-right: 6px; }
+    .tag.int { background: #dcfce7; color: #15803d; }
+    .tag.ext { background: #fee2e2; color: #b91c1c; }
+    .az-tips { margin: 0; padding-left: 18px; font-size: 12px; color: #3f3f46; }
+    .az-tips li { margin: 4px 0; }
+    .az-note { font-size: 11px; color: #a1a1aa; margin-top: 6px; }
+    .az-section-title { font-size: 12px; font-weight: 600; color: #52525b; margin: 4px 0; }
+    .fix-from { color: #b45309; text-decoration: line-through; }
+    .fix-arrow { color: #a1a1aa; margin: 0 6px; }
+    .fix-to { color: #15803d; font-weight: 600; }
+    .hist-item { display: flex; align-items: center; gap: 8px; }
+    .hist-item .ttl { flex: 1; cursor: pointer; color: #3f3f46; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist-item .ttl:hover { color: #2563eb; }
+    .hist-item .meta { font-size: 10px; color: #a1a1aa; white-space: nowrap; }
+    .hist-badge { font-size: 10px; padding: 1px 6px; border-radius: 8px; }
+    .hist-del { border: none; background: transparent; color: #dc2626; cursor: pointer; font-size: 11px; padding: 2px 4px; }
+  </style>
+</head>
+<body>
+  <div class="az-wrap">
+    <div class="az-card" id="card-history">
+      <div class="az-row">
+        <button id="hist-toggle" class="az-btn small" type="button">📂 분석 기록 (<span id="hist-count">0</span>)</button>
+        <button id="az-new" class="az-btn small" type="button">＋ 새 분석</button>
+        <button id="hist-clear" class="az-btn small hidden" type="button" style="margin-left:auto;">전체 삭제</button>
+      </div>
+      <ul class="az-list hidden" id="hist-list" style="margin-top:8px;"></ul>
+    </div>
+
+    <div class="az-card">
+      <div class="az-mode">
+        <button id="mode-text" class="active" type="button">초안 텍스트</button>
+        <button id="mode-url" type="button">발행 URL</button>
+      </div>
+
+      <div id="pane-text">
+        <div class="az-row" style="margin-bottom:6px;">
+          <select id="az-draft-pick" class="az-btn small" style="padding:6px; flex:1; min-width:0;">
+            <option value="">초안 목록에서 선택…</option>
+          </select>
+          <button id="load-final" class="az-btn small" type="button">2차 불러오기</button>
+          <button id="load-stage1" class="az-btn small" type="button">1차 불러오기</button>
+        </div>
+        <textarea id="az-text" placeholder="분석할 초안을 붙여넣으세요. 첫 줄은 제목으로 인식합니다.&#10;(초안 작성 탭에서 생성/수정하면 '불러오기'로 바로 가져올 수 있어요)"></textarea>
+      </div>
+
+      <div id="pane-url" class="hidden">
+        <div class="az-row">
+          <input id="az-url" type="text" placeholder="https://blog.naver.com/아이디/글번호" />
+        </div>
+        <div class="az-note">naver.me 단축링크는 펼친 전체 주소를 붙여주세요. 발행된 글만 분석 가능합니다.</div>
+      </div>
+
+      <div class="az-row" style="margin-top:10px;">
+        <label class="az-opt"><input type="checkbox" id="az-use-gemini" checked /> Gemini 형태소·키워드 분석 포함</label>
+        <button id="copy-fix" class="az-btn small" type="button" style="margin-left:auto;">복사하기</button>
+        <button id="az-run" class="az-btn az-btn-primary" type="button">분석하기</button>
+      </div>
+      <div id="az-status" class="status"></div>
+    </div>
+
+    <div id="az-results" class="az-wrap hidden">
+      <div class="az-summary">
+        <div class="az-stat"><div class="v" id="st-expose">—</div><div class="l">노출 여부</div></div>
+        <div class="az-stat"><div class="v" id="st-chars">0</div><div class="l">글자수 (공백 제외)</div></div>
+      </div>
+
+      <div class="az-card">
+        <h3>진단 결과</h3>
+        <div class="az-diag" id="diag-grid"></div>
+        <div class="az-note">기본 진단입니다. 참조용으로 사용하세요.</div>
+      </div>
+
+      <div class="az-card" id="card-hare">
+        <h3>하레 원칙 체크</h3>
+        <div class="az-diag" id="hare-grid"></div>
+      </div>
+
+      <div class="az-card hidden" id="card-cliche">
+        <h3>⚠ 클리셰 감지</h3>
+        <div class="chips" id="cliche-chips"></div>
+        <div class="az-note">검색 누락(유사문서) 위험 표현입니다. 초안 작성 탭에서 고쳐보세요.</div>
+      </div>
+
+      <div class="az-card hidden" id="card-nouns">
+        <h3># 형태소 분석 (명사 빈도)</h3>
+        <div class="chips" id="noun-chips"></div>
+      </div>
+
+      <div class="az-card hidden" id="card-keywords">
+        <h3>핵심 키워드 · 제목/본문 매칭</h3>
+        <div class="az-section-title">핵심 키워드</div>
+        <div class="chips" id="key-chips"></div>
+        <div class="az-section-title" style="margin-top:8px;">제목엔 있는데 본문에 부족</div>
+        <div class="chips" id="missing-chips"></div>
+        <div class="az-section-title" style="margin-top:8px;">과다 반복 (어뷰징 주의)</div>
+        <div class="chips" id="overused-chips"></div>
+      </div>
+
+      <div class="az-card hidden" id="card-ai">
+        <h3>🤖 AI 브리핑 적합도 <span id="ai-score" class="hist-badge" style="margin-left:auto;"></span></h3>
+        <div class="az-diag" id="ai-checks"></div>
+        <div id="ai-firstlines-wrap">
+          <div class="az-section-title" style="margin-top:8px;">첫 3줄 개선안 (AI가 잘 잡게)</div>
+          <div id="ai-firstlines" class="diag" style="border-left-color:#2563eb;white-space:pre-wrap;font-size:12px;color:#27272a;"></div>
+        </div>
+        <div class="az-note">AI 브리핑은 질문에 직답하고 인용 가능한 사실이 많은 글을 인용해요.</div>
+      </div>
+
+      <div class="az-card hidden" id="card-fix">
+        <h3>✏️ 이렇게 바꿔보세요 <button id="apply-fix" class="az-btn small az-btn-primary" type="button" style="margin-left:auto;">개선안 적용해 다시 쓰기</button></h3>
+
+        <div id="fix-titles-wrap">
+          <div class="az-section-title">제목 대안</div>
+          <ul class="az-list" id="fix-titles"></ul>
+        </div>
+
+        <div id="fix-cliche-wrap">
+          <div class="az-section-title" style="margin-top:8px;">클리셰 → 대체 표현</div>
+          <ul class="az-list" id="fix-cliches"></ul>
+        </div>
+
+        <div id="fix-missing-wrap">
+          <div class="az-section-title" style="margin-top:8px;">추가하면 좋은 정보</div>
+          <div class="chips" id="fix-missing"></div>
+        </div>
+
+        <div id="fix-actions-wrap">
+          <div class="az-section-title" style="margin-top:8px;">우선순위 조치</div>
+          <ol class="az-tips" id="fix-actions"></ol>
+        </div>
+
+        <div class="az-row" style="border-top:1px solid #f4f4f5;padding-top:8px;margin-top:10px;">
+          <button id="draft-guides" class="az-btn small az-btn-primary" type="button">✍️ 항목별 작성 예시</button>
+          <span class="az-note" style="margin:0;">각 개선안을 "이렇게 쓰세요"로 풀어줘요</span>
+        </div>
+        <div id="draft-guides-out" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="az-card hidden" id="card-policy">
+        <h3>⚠️ 운영정책 점검</h3>
+        <ul class="az-list" id="policy-list"></ul>
+        <div class="az-note">네이버 게시물 운영정책·관련 법령 위반 소지. 협찬 대가성 고지는 이미지로 넣으면 여기서 안 잡혀요.</div>
+      </div>
+
+      <div class="az-card" id="card-links">
+        <h3>링크 목록 (<span id="link-count">0</span>) <span style="font-weight:400;color:#71717a;font-size:11px;margin-left:auto;">내부 <span id="link-int">0</span> · 외부 <span id="link-ext">0</span></span></h3>
+        <ul class="az-list" id="link-list"></ul>
+        <div class="az-note">외부 링크는 네이버 SEO에 불리할 수 있습니다.</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="draftcheck.js"></script>
+</body>
+</html>

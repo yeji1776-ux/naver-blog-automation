@@ -37,16 +37,27 @@
     .ov-out[readonly] { background: #f4f4f5; color: #3f3f46; }
     .hidden { display: none !important; }
     .ov-note { font-size: 11px; color: #71717a; margin-top: 6px; }
+    .ov-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 4px; }
+    .ov-chk { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #3f3f46; cursor: pointer; }
+    .ov-chk input { width: auto; margin: 0; cursor: pointer; }
+    #ov-results { display: flex; flex-direction: column; gap: 12px; }
+    #ov-results:empty { display: none; }
   </style>
 </head>
 <body>
   <div class="ov-wrap">
     <div class="ov-card">
-      <h3>🌏 해외 포스팅 — 샤오홍슈 · 구글리뷰</h3>
-      <div class="ov-note" style="margin-top:0;margin-bottom:8px;">한국어 글을 중국인·외국인용 짧은 포스팅으로 옮겨요. 원문에 있는 사실만 사용합니다.</div>
+      <h3>🌏 타 플랫폼 리뷰 — 샤오홍슈·구글·네이버·캐치테이블</h3>
+      <div class="ov-note" style="margin-top:0;margin-bottom:8px;">블로그 글을 각 플랫폼용 짧은 리뷰로 옮겨요. 필요한 플랫폼을 골라 한 번에 생성합니다. 원문에 있는 사실만 사용해요.</div>
 
       <label class="ov-lbl" for="ov-load">분석/작성한 글 불러오기 (선택)</label>
-      <select id="ov-load" class="ov-sel"><option value="">— 최근 분석 글에서 선택 —</option></select>
+      <select id="ov-load" class="ov-sel"><option value="">— 완성 초안 · 분석 글에서 선택 —</option></select>
+
+      <label class="ov-lbl" for="ov-url">내 블로그 글 주소로 가져오기 (선택)</label>
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
+        <input id="ov-url" type="text" placeholder="https://blog.naver.com/아이디/글번호" style="flex:1;min-width:0;padding:8px;font-size:12px;border:1px solid #d4d4d8;border-radius:6px;font-family:inherit;" />
+        <button id="ov-fetch" class="ov-btn small" type="button">가져오기</button>
+      </div>
 
       <label class="ov-lbl" for="ov-src">한국어 원문 (첫 줄 제목 + 본문)</label>
       <textarea id="ov-src" class="ov-ta" placeholder="여기에 완성·분석한 한국어 글을 붙여넣으세요. 첫 줄은 제목."></textarea>
@@ -60,48 +71,16 @@
         <div class="ov-note" style="margin-top:3px;">샤오홍슈 본문 맨 앞에 들어갈 대가성 표기(중국어). 구글리뷰엔 넣지 않아요.</div>
       </div>
 
+      <label class="ov-lbl" style="margin-top:12px;">생성할 플랫폼 (다중 선택)</label>
+      <div id="ov-platforms" class="ov-checks"></div>
+
       <div class="ov-btns">
-        <button id="ov-gen-both" class="ov-btn primary" type="button">둘 다 생성</button>
-        <button id="ov-gen-xhs" class="ov-btn" type="button">샤오홍슈 (中文)</button>
-        <button id="ov-gen-google" class="ov-btn" type="button">구글리뷰 (English)</button>
+        <button id="ov-gen" class="ov-btn primary" type="button">선택한 플랫폼 생성</button>
       </div>
       <div id="ov-status" class="status"></div>
     </div>
 
-    <div class="ov-card hidden" id="ov-card-xhs">
-      <div class="ov-card-head">
-        <h3>📕 샤오홍슈 <span class="lang">小红书 · 简体中文</span></h3>
-        <button class="ov-btn small" type="button" data-copy="ov-out-xhs">복사</button>
-      </div>
-      <div class="ov-pair">
-        <div class="ov-col">
-          <label class="ov-lbl">中文 <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(게시용)</span></label>
-          <textarea id="ov-out-xhs" class="ov-out" spellcheck="false"></textarea>
-        </div>
-        <div class="ov-col">
-          <label class="ov-lbl">한국어 <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(내용 검수용 역번역)</span></label>
-          <textarea id="ov-ko-xhs" class="ov-out" spellcheck="false" readonly></textarea>
-        </div>
-      </div>
-    </div>
-
-    <div class="ov-card hidden" id="ov-card-google">
-      <div class="ov-card-head">
-        <h3>⭐ 구글리뷰 <span class="lang">Google Review · English</span></h3>
-        <button class="ov-btn small" type="button" data-copy="ov-out-google">복사</button>
-      </div>
-      <div class="ov-pair">
-        <div class="ov-col">
-          <label class="ov-lbl">English <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(게시용)</span></label>
-          <textarea id="ov-out-google" class="ov-out" spellcheck="false"></textarea>
-        </div>
-        <div class="ov-col">
-          <label class="ov-lbl">한국어 <span style="font-weight:400;color:#a1a1aa;font-size:11px;">(내용 검수용 역번역)</span></label>
-          <textarea id="ov-ko-google" class="ov-out" spellcheck="false" readonly></textarea>
-        </div>
-      </div>
-      <div class="ov-note">별점은 구글에서 따로 선택하세요. 첫 줄의 추천 별점은 참고용이에요.</div>
-    </div>
+    <div id="ov-results"></div>
   </div>
 
   <script type="module" src="overseas.js"></script>

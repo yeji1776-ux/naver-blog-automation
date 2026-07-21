@@ -18,7 +18,7 @@ function onKey(e) {
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); activeResolve.cancel(); }
 }
 
-function build({ message, okText, cancelText, danger, withInput, defaultValue }) {
+function build({ message, okText, cancelText, danger, withInput, defaultValue, password }) {
   removeOverlay();
   const ov = document.createElement('div');
   ov.id = 'hare-modal-overlay';
@@ -39,12 +39,25 @@ function build({ message, okText, cancelText, danger, withInput, defaultValue })
 
   let input = null;
   if (withInput) {
-    input = document.createElement('textarea');
-    input.value = defaultValue || '';
-    input.rows = 3;
-    input.style.cssText =
-      'width:100%;box-sizing:border-box;padding:8px;margin-bottom:14px;font-size:13px;' +
-      'border:1px solid #d4d4d8;border-radius:6px;resize:vertical;font-family:inherit;';
+    if (password) {
+      input = document.createElement('input');
+      input.type = 'password';
+      input.value = defaultValue || '';
+      input.style.cssText =
+        'width:100%;box-sizing:border-box;padding:8px;margin-bottom:14px;font-size:13px;' +
+        'border:1px solid #d4d4d8;border-radius:6px;font-family:inherit;';
+      // 한 줄 입력이므로 Enter로 바로 제출
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); activeResolve?.ok(); }
+      });
+    } else {
+      input = document.createElement('textarea');
+      input.value = defaultValue || '';
+      input.rows = 3;
+      input.style.cssText =
+        'width:100%;box-sizing:border-box;padding:8px;margin-bottom:14px;font-size:13px;' +
+        'border:1px solid #d4d4d8;border-radius:6px;resize:vertical;font-family:inherit;';
+    }
     box.appendChild(input);
   }
 
@@ -95,6 +108,7 @@ export function promptDialog(message, defaultValue = '', opts = {}) {
   return new Promise((resolve) => {
     const { ok, cancel, input } = build({
       message, okText: opts.okText, cancelText: opts.cancelText, withInput: true, defaultValue,
+      password: opts.password,
     });
     activeResolve = {
       ok: () => { const v = input.value; removeOverlay(); resolve(v); },

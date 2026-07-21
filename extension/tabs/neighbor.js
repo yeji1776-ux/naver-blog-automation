@@ -16,7 +16,6 @@ import {
   getSettings,
   getNeighborStore, setNeighborStore, clearNeighborStore,
   getVisitStore,
-  listStyleSamples,
   getBatchPacing,
   subscribeFriendsMatcher,
   addFriend,
@@ -60,7 +59,6 @@ const rows = new Map();
 const friendsMatcher = subscribeFriendsMatcher(() => { if (rows.size) render(); });
 let myBlogId = '';
 let apiKey = '';
-let styleHint = '';
 let currentFilter = 'incomplete';
 let running = false;
 let runningTabId = null;
@@ -70,20 +68,9 @@ let saveTimer = null;
   const s = await getSettings();
   myBlogId = s.myBlogId || '';
   apiKey = s.apiKey || '';
-  if (myBlogId) {
-    try {
-      const samples = await listStyleSamples(myBlogId);
-      styleHint = buildStyleHint(samples);
-    } catch (_) {}
-  }
   await hydrateFromStore();
   render();
 })();
-
-function buildStyleHint(samples) {
-  const cut = (samples || []).slice(0, 2).map(s => (s.body || '').slice(0, 600)).filter(Boolean);
-  return cut.length ? `## 내 평소 글의 말투 샘플\n${cut.join('\n---\n')}` : '';
-}
 
 async function hydrateFromStore() {
   const store = await getNeighborStore();
@@ -294,14 +281,16 @@ async function loadFeed() {
 }
 
 // ─── 렌더 ───
-function isHandledToday(r) {
-  return isToday(r.submittedAt) || isToday(r.skippedAt);
+// 이 글에 이미 내 댓글을 남겼으면(날짜 무관) 영구 완료 — 같은 글 재댓글 방지.
+// 건너뜀은 오늘 것만 완료로 본다(댓글창 없음 등은 다음날 다시 시도할 수 있게).
+function isHandled(r) {
+  return !!r.submittedAt || isToday(r.skippedAt);
 }
 function isExcluded(r) {
   return !!(r.excludedAt || r.bloggerExcludedAt);
 }
 function isActionable(r) {
-  return !isExcluded(r) && !isHandledToday(r) && r.commentEnable !== false;
+  return !isExcluded(r) && !isHandled(r) && r.commentEnable !== false;
 }
 
 // 블로거 단위 제외 — 같은 blogId 가진 모든 row 에 마킹
@@ -315,8 +304,8 @@ function visibleRows() {
   const all = Array.from(rows.values());
   if (currentFilter === 'excluded') return all.filter(isExcluded);
   const active = all.filter(r => !isExcluded(r));
-  if (currentFilter === 'complete')   return active.filter(isHandledToday);
-  if (currentFilter === 'incomplete') return active.filter(r => !isHandledToday(r));
+  if (currentFilter === 'complete')   return active.filter(isHandled);
+  if (currentFilter === 'incomplete') return active.filter(r => !isHandled(r));
   return active;
 }
 
@@ -475,9 +464,8 @@ async function generateForRow(postKey, type = 'custom') {
         body = await fetchPostBody(r.blogId, r.logNo).catch(() => '') || r.brief || '';
       }
       const excerpt = `## 제목\n${r.title || ''}\n\n## 본문\n${(body || '').slice(0, 1800)}`;
-      const built = buildVisitComment({ postExcerpt: excerpt });
-      built.system = styleHint ? `${built.system}\n\n${styleHint}` : built.system;
-      p = built;
+      // styleHint(하레 1인칭 후기 말투 샘플)는 넣지 않는다 — 남의 글에 안 한 경험을 지어내게 만들던 원인.
+      p = buildVisitComment({ postExcerpt: excerpt });
       temperature = 0.85;
     }
     const text = (await generate({ apiKey, model: 'gemini-2.5-flash-lite', system: p.system, user: p.user, temperature })).trim();

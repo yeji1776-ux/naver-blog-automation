@@ -8,6 +8,11 @@
 
 export const BRIDGE_ENABLED_KEY = 'spike_bridge_enabled';
 
+// 마스터 킬스위치 — true면 storage(spike_bridge_enabled) 값과 무관하게
+// 브리지/동기화/쿠키릴레이/자동발견/offscreen 전부 OFF.
+// 스파이크를 다시 쓰려면 이 값을 false로 바꾸고 확장 리로드.
+export const BRIDGE_FORCE_OFF = true;
+
 // 통합 서버 주소 — 확장과 서버가 같은 기기(iMac)에서 도므로 localhost 그대로.
 // (WS 제출 브리지 + HTTP 동기화 모두 8788 통합 서버. 0b 단독 스파이크는 8787이었음)
 export const BRIDGE_WS_URL = 'ws://127.0.0.1:8788/bridge';
@@ -22,6 +27,7 @@ export const KEEPALIVE_INTERVAL_MS = 20000;
 export const DISCOVER_INTERVAL_MIN = 30;
 
 export async function isBridgeEnabled() {
+  if (BRIDGE_FORCE_OFF) return false;
   try {
     const v = await chrome.storage.local.get(BRIDGE_ENABLED_KEY);
     return !!v[BRIDGE_ENABLED_KEY];

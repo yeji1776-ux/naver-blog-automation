@@ -1,7 +1,8 @@
-import { getSettings, listStyleSamples, addStyleSamples, deleteStyleSample, clearStyleSamples, listDraftInputs, saveDraftInput, deleteDraftInput, getDraftInput } from '../lib/settings.js';
+import { getSettings, listStyleSamples, addStyleSamples, deleteStyleSample, clearStyleSamples, listDraftInputs, saveDraftInput, deleteDraftInput, getDraftInput, getGuestMode, GUEST_MODE_KEY } from '../lib/settings.js';
 import { generate } from '../lib/gemini.js';
-import { buildDraftStage1, buildDraftStage2, stripMarkdown, detectCliches } from '../lib/prompts.js';
+import { buildDraftStage1, buildDraftStage2, stripMarkdown, detectCliches, buildTopKeywordAnalysis } from '../lib/prompts.js';
 import { fetchRecentPosts, fetchPostBody } from '../lib/naver-scrape.js';
+import { fetchFromUrl, blogSearchOpenUrl, blogSearchFetchUrl, extractRankedList } from '../lib/naver-search.js';
 import { confirmDialog } from '../lib/ui-dialog.js';
 import { SPEED_PRESETS, focusPostBodyPageScript, applyCenterAlignPageScript } from '../lib/auto-type.js';
 
@@ -9,6 +10,8 @@ const $ = (id) => document.getElementById(id);
 
 const els = {
   topic: $('topic'),
+  targetKw: $('target-kw'),
+  targetKwField: $('target-kw-field'),
   userBody: $('userBody'),
   refs: $('refs'),
   sponsorFields: $('sponsor-fields'),
@@ -57,6 +60,8 @@ document.querySelectorAll('input[name="postType"]').forEach(r => {
   r.addEventListener('change', () => {
     const sp = document.querySelector('input[name="postType"]:checked').value === 'sponsor';
     els.sponsorFields.hidden = !sp;
+    // 협찬글은 '필수 키워드'가 타겟 역할 → 일반글에서만 타겟 키워드 필드를 보인다.
+    if (els.targetKwField) els.targetKwField.hidden = sp;
   });
 });
 
@@ -194,10 +199,12 @@ async function runGenerate(mode = 'both') {
     if (!apiKey) throw new Error('설정에서 Gemini API 키를 먼저 등록하세요');
 
     const topic = els.topic.value.trim();
+    // 일반글에서 고른 타겟 키워드(협찬글은 필수 키워드가 그 역할이라 여기선 비운다).
+    const sponsor = readSponsor();
+    const targetKeywords = sponsor ? '' : els.targetKw.value.trim();
     const userBody = els.userBody.value.trim();
     if (!userBody) throw new Error('"내가 직접 적을 본문"은 필수입니다 (AI는 이 내용을 각색만 합니다)');
 
-    const sponsor = readSponsor();
     const refs = els.refs.value.trim();
 
     const samples = await listStyleSamples(myBlogId);
@@ -207,7 +214,7 @@ async function runGenerate(mode = 'both') {
 
     if (mode === 'both' || mode === 'stage1') {
       setStatus('1차 초안 생성 중...');
-      const p1 = buildDraftStage1({ topic, userBody, refs, sponsor, styleSamples });
+      const p1 = buildDraftStage1({ topic, targetKeywords, userBody, refs, sponsor, styleSamples });
       const stage1Raw = await generate({ apiKey, system: p1.system, user: p1.user, temperature: 0.7 });
       lastStage1 = stripMarkdown(stage1Raw);
       els.outStage1.textContent = lastStage1;
@@ -218,7 +225,7 @@ async function runGenerate(mode = 'both') {
         throw new Error('2차는 1차 초안을 점검·교정해 만듭니다. 먼저 1차를 생성하세요.');
       }
       setStatus('2차 초안 생성 중 (1차를 점검·교정한 개선본)...');
-      const p2 = buildDraftStage2({ sponsor, topic, userBody, refs, stage1: lastStage1 });
+      const p2 = buildDraftStage2({ sponsor, topic, targetKeywords, userBody, refs, stage1: lastStage1 });
       const finalRaw = await generate({ apiKey, system: p2.system, user: p2.user, temperature: 0.5 });
       lastFinal = stripMarkdown(finalRaw);
       els.outFinal.textContent = lastFinal;
@@ -552,6 +559,7 @@ function readCurrentInputs() {
   return {
     postType,
     topic: els.topic.value,
+    targetKeywords: els.targetKw.value,
     userBody: els.userBody.value,
     refs: els.refs.value,
     sponsor: {
@@ -573,6 +581,7 @@ function applyDraftInput(d) {
   const radio = document.querySelector(`input[name="postType"][value="${d.postType || 'normal'}"]`);
   if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
   els.topic.value = d.topic || '';
+  els.targetKw.value = d.targetKeywords || '';
   els.userBody.value = d.userBody || '';
   els.refs.value = d.refs || '';
   const sp = d.sponsor || {};
@@ -656,6 +665,7 @@ function resetDraftForm() {
   const normal = document.querySelector('input[name="postType"][value="normal"]');
   if (normal) { normal.checked = true; normal.dispatchEvent(new Event('change', { bubbles: true })); }
   els.topic.value = '';
+  els.targetKw.value = '';
   els.userBody.value = '';
   els.refs.value = '';
   els.spKeywords.value = '';
@@ -724,3 +734,170 @@ async function init() {
   await Promise.all([renderStyleList(), renderDraftList()]);
 }
 init();
+
+// ── 가게 이름으로 상위 글 키워드 역분석 ──────────────────────────
+// 글 쓰기 전, 가게 이름(검색어)으로 상위 글을 긁어 그들이 노린 대표 검색어를 역추출.
+let kwrKeywords = [];  // [{ keyword, count, comp, why }]
+
+function kwrSetStatus(t, cls = '') { const s = $('kwr-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
+function kwrCompBadge(comp) {
+  const c = String(comp || '');
+  const color = c === '낮음' ? '#16a34a' : (c === '높음' ? '#dc2626' : (c === '보통' ? '#ca8a04' : ''));
+  return color ? ` <span style="font-size:10px;color:${color}">경쟁 ${escapeHtml(c)}</span>` : '';
+}
+function kwrRender() {
+  const out = $('kwr-out');
+  if (!out) return;
+  out.innerHTML = kwrKeywords.map((k, i) =>
+    `<button type="button" data-kwr-add="${i}" title="${escapeHtml(k.why || '')}" style="margin:2px 4px 2px 0;padding:5px 9px;font-size:12px;border:1px solid #d4d4d8;border-radius:14px;background:#fff;cursor:pointer;color:#a16207;">+ ${escapeHtml(k.keyword)}${k.count > 1 ? ` <b style="color:#2563eb">×${k.count}</b>` : ''}${kwrCompBadge(k.comp)}</button>`
+  ).join('');
+}
+
+async function kwrRun() {
+  const q = $('kwr-query').value.trim();
+  if (!q) { kwrSetStatus('가게 이름이나 검색어를 입력하세요.', 'err'); return; }
+  const btn = $('kwr-run');
+  try {
+    btn.disabled = true;
+    const { apiKey } = await getSettings();
+    if (!apiKey) { kwrSetStatus('설정에서 Gemini API 키를 먼저 등록하세요.', 'err'); return; }
+    kwrSetStatus(`"${q}" 상위 글 불러오는 중...`);
+    // 데스크탑 블로그 탭에서 상위 글 목록(사용자가 보는 화면 기준).
+    let list = [];
+    for (const url of [blogSearchOpenUrl(q), blogSearchFetchUrl(q)]) {
+      try {
+        const res = await fetch(url, { credentials: 'omit' });
+        if (!res.ok) continue;
+        list = extractRankedList(await res.text());
+        if (list.length) break;
+      } catch (_) { /* 다음 URL */ }
+    }
+    if (!list.length) { kwrSetStatus('상위 글을 찾지 못했어요. 검색어를 확인해주세요.', 'err'); return; }
+    const refs = list.slice(0, 5);
+    const posts = [];
+    for (let i = 0; i < refs.length; i++) {
+      kwrSetStatus(`상위 글 읽는 중... ${i + 1}/${refs.length}`);
+      try {
+        const post = await fetchFromUrl(`https://blog.naver.com/${refs[i].blogId}/${refs[i].logNo}`);
+        posts.push({ rank: i + 1, title: post.title, body: post.body });
+      } catch (_) { /* 실패한 글은 건너뜀 */ }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    if (!posts.length) { kwrSetStatus('상위 글 본문을 불러오지 못했어요.', 'err'); return; }
+    kwrSetStatus('상위 글들이 노린 키워드 역추출 중... (Gemini)');
+    const p = buildTopKeywordAnalysis({ query: q, posts });
+    const raw = await generate({ apiKey, system: p.system, user: p.user, temperature: 0.3, jsonMode: true, disableThinking: true });
+    let kws = [];
+    try { kws = JSON.parse(raw)?.keywords; } catch (_) { kws = []; }
+    kwrKeywords = (Array.isArray(kws) ? kws : [])
+      .filter((k) => k && k.keyword)
+      .map((k) => ({ keyword: String(k.keyword).trim(), count: parseInt(k.count, 10) || 1, comp: String(k.comp || ''), why: String(k.why || '') }));
+    kwrRender();
+    if (!kwrKeywords.length) kwrSetStatus('추출된 키워드가 없어요. 다시 시도해보세요.', 'warn');
+    else kwrSetStatus(`상위 ${posts.length}개 글에서 승부 키워드 ${kwrKeywords.length}개 — 경쟁 낮은 것부터, 눌러서 추가하세요.`, 'ok');
+  } catch (err) {
+    console.error('[kwrRun]', err);
+    kwrSetStatus(`분석 실패: ${err.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('kwr-run').addEventListener('click', kwrRun);
+$('kwr-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); kwrRun(); } });
+$('kwr-out').addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-kwr-add]');
+  if (!chip) return;
+  const k = kwrKeywords[parseInt(chip.getAttribute('data-kwr-add'), 10)];
+  if (!k) return;
+  const sponsor = document.querySelector('input[name="postType"]:checked')?.value === 'sponsor';
+  if (sponsor) {
+    const el = $('sp-keywords');
+    const parts = el.value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!parts.includes(k.keyword)) parts.push(k.keyword);
+    el.value = parts.join(', ');
+    kwrSetStatus(`필수 키워드에 "${k.keyword}" 추가`, 'ok');
+  } else {
+    // 일반글: 고른 키워드를 '타겟 키워드'로 — 제목·본문에 강하게 반영된다.
+    const el = $('target-kw');
+    const cur = el.value.trim();
+    el.value = cur ? (cur.includes(k.keyword) ? cur : `${cur}, ${k.keyword}`) : k.keyword;
+    kwrSetStatus(`타겟 키워드에 "${k.keyword}" 추가`, 'ok');
+  }
+  chip.style.opacity = '0.5';
+});
+
+// ── 1차·2차 영역 드래그 크기 조절 ──────────────────────────────
+// 가운데 구분선을 끌어 1차/2차 박스 비율을 조절. 세로 배치(기본)=위아래,
+// 가로 배치(≥1100px)=좌우. 브레이크포인트를 넘으면 인라인 크기를 초기화해
+// CSS 기본값(반반)으로 되돌린다.
+(function initPaneResizer() {
+  const split = document.getElementById('output-view');
+  const resizer = document.getElementById('pane-resizer');
+  if (!split || !resizer) return;
+  const GUTTER = 8, MIN = 70;
+  const isHorizontal = () => window.matchMedia('(min-width: 1100px)').matches;
+  let dragging = false;
+
+  resizer.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    resizer.classList.add('dragging');
+    try { resizer.setPointerCapture(e.pointerId); } catch {}
+    document.body.style.userSelect = 'none';
+    e.preventDefault();
+  });
+
+  resizer.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const rect = split.getBoundingClientRect();
+    if (isHorizontal()) {
+      let x = e.clientX - rect.left;
+      x = Math.max(MIN, Math.min(rect.width - MIN - GUTTER, x));
+      split.style.gridTemplateColumns = `${x}px ${GUTTER}px 1fr`;
+      split.style.gridTemplateRows = '1fr';
+    } else {
+      let y = e.clientY - rect.top;
+      y = Math.max(MIN, Math.min(rect.height - MIN - GUTTER, y));
+      split.style.gridTemplateRows = `${y}px ${GUTTER}px 1fr`;
+      split.style.gridTemplateColumns = '1fr';
+    }
+  });
+
+  const end = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    document.body.style.userSelect = '';
+    try { resizer.releasePointerCapture(e.pointerId); } catch {}
+  };
+  resizer.addEventListener('pointerup', end);
+  resizer.addEventListener('pointercancel', end);
+  // 더블클릭으로 반반 리셋
+  resizer.addEventListener('dblclick', () => {
+    split.style.gridTemplateRows = '';
+    split.style.gridTemplateColumns = '';
+  });
+
+  let wasHorizontal = isHorizontal();
+  window.addEventListener('resize', () => {
+    const now = isHorizontal();
+    if (now !== wasHorizontal) {
+      wasHorizontal = now;
+      split.style.gridTemplateRows = '';
+      split.style.gridTemplateColumns = '';
+    }
+  });
+})();
+
+// ── 손님 모드 ────────────────────────────────────────────────
+// 켜지면 자동작성(블로그에 작성) 관련 UI(.guest-hide)를 숨긴다. 설정에서 켜고 끄며,
+// 사이드패널이 열려 있어도 storage 변경을 감지해 즉시 반영한다.
+function applyGuestMode(on) {
+  document.body.classList.toggle('guest-mode', !!on);
+}
+getGuestMode().then(applyGuestMode).catch(() => {});
+if (chrome?.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[GUEST_MODE_KEY]) applyGuestMode(changes[GUEST_MODE_KEY].newValue === true);
+  });
+}
