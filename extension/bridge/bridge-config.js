@@ -8,12 +8,11 @@
 
 export const BRIDGE_ENABLED_KEY = 'spike_bridge_enabled';
 
-// 마스터 킬스위치 — true면 storage(spike_bridge_enabled) 값과 무관하게
-// 브리지/동기화/쿠키릴레이/자동발견/offscreen 전부 OFF.
-// 스파이크를 다시 쓰려면 이 값을 false로 바꾸고 확장 리로드.
-// ⚠️ iMac(서버 상주) 배포에선 반드시 false — 와이프 노트북 스냅샷은 true(서버연동 끔).
-// 와이프 레포에서 pull할 때마다 이 줄은 충돌/재검토 대상(우리는 항상 false 유지).
-export const BRIDGE_FORCE_OFF = false;
+// 브리지/동기화/자동발견 ON/OFF는 오직 기기별 storage 플래그(spike_bridge_enabled)로 결정.
+// iMac(서버 상주)=ON, 와이프 노트북=OFF. 이 값은 각 크롬 chrome.storage.local에만 있고
+// 레포엔 안 담기므로, push/pull해도 두 기기 설정이 서로를 안 건드린다.
+// (예전 BRIDGE_FORCE_OFF 하드코딩 킬스위치는 두 기기가 정반대 값이라야 해서 제거 — 토글로 일원화.
+//  노트북에서 발견/동기화를 끄려면 확장 옵션의 "서버 연동" 체크를 해제하면 된다.)
 
 // 통합 서버 주소 — 확장과 서버가 같은 기기(iMac)에서 도므로 localhost 그대로.
 // (WS 제출 브리지 + HTTP 동기화 모두 8788 통합 서버. 0b 단독 스파이크는 8787이었음)
@@ -29,7 +28,6 @@ export const KEEPALIVE_INTERVAL_MS = 20000;
 export const DISCOVER_INTERVAL_MIN = 30;
 
 export async function isBridgeEnabled() {
-  if (BRIDGE_FORCE_OFF) return false;
   try {
     const v = await chrome.storage.local.get(BRIDGE_ENABLED_KEY);
     return !!v[BRIDGE_ENABLED_KEY];
