@@ -64,6 +64,39 @@
 
   <div id="status"></div>
 
+  <label style="margin-top:22px">손님 모드</label>
+  <div class="hint">켜면 “초안 작성” 탭에서 <b>자동작성(✍️ 블로그에 작성) 관련 버튼</b>이 숨겨집니다. 남과 함께 노트북을 볼 때 자동 포스팅 기능을 감추는 용도예요. (초안 작성·클립보드 복사는 그대로) 사이드패널이 열려 있어도 바로 반영됩니다.</div>
+  <label style="display:flex; align-items:center; gap:8px; margin-top:6px; font-weight:normal; cursor:pointer">
+    <input id="guestMode" type="checkbox" style="width:18px; height:18px" /> 손님 모드 켜기 (자동작성 UI 숨김)
+  </label>
+
+  <label style="margin-top:22px">설정 잠금</label>
+  <div class="hint">사이드패널의 설정(⚙) 버튼을 누를 때 비밀번호를 요구합니다. 비밀번호를 잊으면 이 페이지에서만 해제·변경할 수 있으니 주의하세요.</div>
+  <div id="pwState" class="hint" style="margin-top:4px;font-weight:600;color:#3f3f46">상태 확인 중…</div>
+  <div class="row" style="margin-top:6px">
+    <input id="pwNew" type="password" placeholder="새 비밀번호" autocomplete="new-password" style="flex:1;min-width:0" />
+    <input id="pwNew2" type="password" placeholder="새 비밀번호 확인" autocomplete="new-password" style="flex:1;min-width:0" />
+  </div>
+  <div class="row" style="margin-top:6px">
+    <button id="pwSet" class="primary">비밀번호 설정 / 변경</button>
+    <button id="pwClear">잠금 해제 (제거)</button>
+  </div>
+  <div id="pwStatus" class="hint"></div>
+
+  <label style="margin-top:22px">백업 / 복원</label>
+  <div class="hint">모든 기록(초안·답글·답방·이웃·분석·설정)을 JSON 파일 하나로 내보내고, 그 파일로 되돌립니다. 크롬 로그아웃 등으로 저장소가 초기화돼도 이 파일만 있으면 복구돼요. 가끔 내보내 따로 보관하세요.</div>
+  <div class="row" style="margin-top:6px">
+    <button id="exportBtn">내보내기 (JSON 저장)</button>
+    <label style="display:flex; align-items:center; gap:6px; font-weight:normal; cursor:pointer">
+      <input id="exportKey" type="checkbox" /> API 키 포함(민감)
+    </label>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <button id="importBtn">가져오기 (파일에서 복원)</button>
+    <input id="importFile" type="file" accept="application/json,.json" style="display:none" />
+  </div>
+  <div id="backupStatus"></div>
+
   <script type="module" src="options.js"></script>
 </body>
 </html>

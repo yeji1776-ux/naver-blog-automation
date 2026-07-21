@@ -51,13 +51,81 @@ export async function fetchAllPostList(blogId, { max = 200 } = {}) {
       if (!logNo) continue;
       let title = String(p.title || '');
       try { title = decodeURIComponent(title.replace(/\+/g, ' ')); } catch (_) { /* 원문 유지 */ }
-      out.push({ logNo, title: title.trim() });
+      // categoryNo·addDate·searchYn(검색허용)·commentCount도 함께 넘긴다(카테고리 분포·검색설정 진단용).
+      out.push({
+        logNo,
+        title: title.trim(),
+        categoryNo: String(p.categoryNo || ''),
+        addDate: String(p.addDate || '').trim(),
+        commentCount: parseInt(p.commentCount, 10) || 0,
+        searchYn: String(p.searchYn) !== 'false', // false면 검색 노출 자체가 꺼진 글
+      });
     }
     const total = parseInt(data?.totalCount, 10) || 0;
     if (total && out.length >= total) break;
     if (list.length < COUNT) break;
   }
   return out.slice(0, max);
+}
+
+// 카테고리 목록 — categoryNo → categoryName 매핑.
+// m.blog의 category-list JSON API는 Referer 헤더를 요구하는데(브라우저 fetch는 금지헤더라 못 붙임 → 403),
+// 데스크탑 PostList.naver HTML은 카테고리 트리를 `categoryNo=NN...>이름<` 링크로 담고 User-Agent만으로 열린다.
+const CATEGORY_PAGE_URL = (blogId) =>
+  `https://blog.naver.com/PostList.naver?blogId=${encodeURIComponent(blogId)}&categoryNo=0&from=postList`;
+
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ').trim();
+}
+
+export async function fetchCategoryList(blogId) {
+  const map = {};
+  try {
+    const res = await fetch(CATEGORY_PAGE_URL(blogId), { credentials: 'omit' });
+    if (!res.ok) return map;
+    const html = await res.text();
+    // 진짜 카테고리 링크만 채택한다.
+    // 예전엔 `categoryNo=N...>이름<` 을 통째로 긁어, 상단 "블로그" 메뉴 링크
+    // (categoryNo=4를 달고 있음)를 카테고리 4의 이름으로 오인 → 최다 카테고리가
+    // 전부 "블로그"로 표시되는 버그가 있었다. 아래 두 패턴만 쓴다:
+    //   1) 상단 카테고리 메뉴: _param(false|category|N|순서)">이름<
+    //   2) 사이드바 카테고리:  parentCategoryNo=N" ...>이름<
+    // "블로그/프롤로그" 메뉴는 _param(false|blog|)·(false|prologue|)라 여기에 안 걸린다.
+    const patterns = [
+      /_param\(false\|category\|(\d+)\|\d+\)">([^<]{1,40})</g,
+      /parentCategoryNo=(\d+)"[^>]*>([^<]{1,40})</g,
+    ];
+    for (const re of patterns) {
+      let m;
+      while ((m = re.exec(html))) {
+        const no = m[1];
+        const name = decodeEntities(m[2]);
+        if (no === '0' || !name || /^\d+$/.test(name)) continue; // 전체보기·숫자(페이지네이션)만 제외
+        if (!map[no]) map[no] = name; // 첫 등장(권위 있는 링크) 이름만 사용
+      }
+    }
+  } catch (_) { /* 실패 시 빈 맵 — 이름 대신 번호로 폴백 */ }
+  return map;
+}
+
+// 일별 방문자수 — NVisitorgp4Ajax.naver는 최근 5일치를 XML로 준다.
+// <visitorcnt id="YYYYMMDD" cnt="283" /> → { 'YYYYMMDD': 283 }. 실패 시 빈 객체.
+const VISITOR_URL = (blogId) =>
+  `https://blog.naver.com/NVisitorgp4Ajax.naver?blogId=${encodeURIComponent(blogId)}`;
+
+export async function fetchVisitorCounts(blogId) {
+  const out = {};
+  try {
+    const res = await fetch(VISITOR_URL(blogId), { credentials: 'omit' });
+    if (!res.ok) return out;
+    const xml = await res.text();
+    const re = /<visitorcnt\s+id="(\d{8})"\s+cnt="(\d+)"\s*\/>/g;
+    let m;
+    while ((m = re.exec(xml))) out[m[1]] = parseInt(m[2], 10);
+  } catch (_) { /* 실패 시 빈 객체 */ }
+  return out;
 }
 
 function pickTag(block, tag) {

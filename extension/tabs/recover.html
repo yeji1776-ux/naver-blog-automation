@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>누락 복구 — 하레 블로그 도우미</title>
+  <link rel="stylesheet" href="tabs.css" />
+  <style>
+    body { overflow: auto; }
+    .rc-wrap { display: flex; flex-direction: column; gap: 12px; }
+    .rc-card { border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; padding: 12px; }
+    .rc-card h3 { margin: 0 0 8px; font-size: 13px; color: #18181b; display: flex; align-items: center; gap: 6px; }
+    .rc-note { font-size: 11px; color: #71717a; margin-top: 6px; }
+    .rc-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .rc-row input[type="text"] {
+      flex: 1; min-width: 0; padding: 8px 10px; font-size: 13px; font-family: inherit;
+      border: 1px solid #d4d4d8; border-radius: 6px;
+    }
+    .rc-btn {
+      padding: 8px 12px; font-size: 12px; font-family: inherit; cursor: pointer;
+      border: 1px solid #d4d4d8; background: #fff; color: #3f3f46; border-radius: 6px;
+    }
+    .rc-btn.small { padding: 6px 9px; font-size: 11px; }
+    .rc-btn.primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600; }
+    .rc-btn.primary:disabled { opacity: .5; cursor: default; }
+    .hidden { display: none !important; }
+
+    .rc-list { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; }
+    .rc-list li { padding: 6px 0; border-bottom: 1px solid #f4f4f5; display: flex; align-items: center; gap: 8px; }
+    .rc-list li:last-child { border-bottom: none; }
+    .rc-list .ttl { flex: 1; color: #3f3f46; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rc-list a.ttl { text-decoration: none; }
+    .rc-list a.ttl:hover { color: #2563eb; }
+
+    .rc-flag { font-size: 10px; padding: 2px 7px; border-radius: 10px; background: #fee2e2; color: #b91c1c; margin: 0 4px 4px 0; display: inline-block; }
+    .rc-diag { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+    .rc-post { border: 1px solid #e4e4e7; border-left: 3px solid #2563eb; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+    .rc-post h4 { margin: 0 0 6px; font-size: 12px; color: #18181b; }
+    .rc-block { margin-top: 8px; }
+    .rc-block .lbl { font-weight: 600; font-size: 12px; color: #3f3f46; }
+    .rc-out {
+      white-space: pre-wrap; font-size: 13px; color: #27272a; background: #fafafa;
+      border: 1px solid #e4e4e7; border-radius: 4px; padding: 8px; margin-top: 4px;
+    }
+    .rc-block ul { margin: 4px 0 0 18px; padding: 0; font-size: 12px; color: #3f3f46; }
+    .rc-step { font-size: 12px; color: #3f3f46; margin: 6px 0; padding-left: 6px; }
+    .rc-step b { color: #18181b; }
+  </style>
+</head>
+<body>
+  <div class="rc-wrap">
+    <div class="rc-card">
+      <h3>🩹 검색 누락 복구</h3>
+      <div class="rc-note" style="margin-top:0;margin-bottom:8px;">누락된(검색에 안 뜨는) 글을 모아 <b>공통 원인</b>을 진단하고, 글별로 <b>차별화 도입부·정보 보강·태그 정리</b> 복구안을 만들어요. 여러 글을 함께 봐야 <b>유사문서군</b>이 잡혀요.</div>
+
+      <div class="rc-row">
+        <button id="rc-load" class="rc-btn small" type="button">📋 미노출 글 불러오기</button>
+        <span class="rc-note" style="margin:0;">← 순위·진단 탭의 “노출 일괄 점검” 결과에서 미노출 글을 가져와요.</span>
+      </div>
+      <div class="rc-row" style="margin-top:8px;">
+        <input id="rc-url" type="text" placeholder="누락된 글 주소 직접 추가 (blog.naver.com/아이디/글번호)" />
+        <button id="rc-add" class="rc-btn small" type="button">추가</button>
+      </div>
+      <div id="rc-status" class="status"></div>
+      <ul id="rc-collected" class="rc-list"></ul>
+
+      <div class="rc-row" style="margin-top:10px;">
+        <button id="rc-run" class="rc-btn primary" type="button">누락 원인 진단 + 복구안 생성</button>
+        <button id="rc-clear" class="rc-btn small" type="button" style="color:#dc2626;">목록 비우기</button>
+      </div>
+    </div>
+
+    <div id="rc-result" class="rc-card hidden">
+      <h3>🔎 진단 결과</h3>
+      <div id="rc-diag-out"></div>
+      <div id="rc-posts-out"></div>
+    </div>
+
+    <div class="rc-card">
+      <h3>✅ 복구 실행 순서</h3>
+      <div class="rc-step">1. <b>진짜 누락인지 확인</b> — 위 목록의 “네이버 검색 ↗”로 제목 정확일치 검색. 안 뜨면 누락.</div>
+      <div class="rc-step">2. <b>공통 원인부터 제거</b> — 진단의 위험 신호(유사문서군·상업성·태그 등)를 먼저 손봄.</div>
+      <div class="rc-step">3. <b>글별 복구안 반영</b> — 새 도입부로 교체(글마다 다르게!), 정보 보강, 태그 정리. <b>내용을 실제로 바꿔서</b> 저장(형식만 바꾸는 잦은 수정은 역효과).</div>
+      <div class="rc-step">4. <b>누락 확인·문의</b> — 서치어드바이저(사이트 간단 체크·웹페이지 수집)는 네이버 블로그 개인 글엔 안 통해요(호스트 단위만 받거나 일반 안내만 나옴). 누락 확인은 위 목록의 “네이버 검색 ↗”(제목 정확일치)로, 계속 빠지면 <a id="rc-searchadvisor" href="#" style="color:#2563eb;">네이버 고객센터 · 블로그 검색반영 문의 ↗</a>. 근본 해결은 콘텐츠 개선 → 재평가(시간)예요.</div>
+      <div class="rc-step">5. <b>희석</b> — 사이사이 비협찬 일상·정보 글을 올려 유사문서군을 흩어놓기.</div>
+    </div>
+  </div>
+
+  <script type="module" src="recover.js"></script>
+</body>
+</html>

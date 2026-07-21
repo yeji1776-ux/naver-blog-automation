@@ -728,7 +728,10 @@ function render() {
           <button class="rp-c-autotype" type="button" ${(text && latest) ? '' : 'disabled'}>자동 답방</button>
           <button class="rp-c-copy" type="button" ${text ? '' : 'disabled'}>복사</button>
           <button class="rp-c-next-post" type="button" title="이 블로거의 다른 최신 글로 바꿉니다 (기존 초안은 폐기)">다른 글 찾기</button>
-          <button class="rp-c-exclude" type="button" title="이 commenter를 목록에서 영구 제외" style="margin-left:auto; color:#b91c1c">제외</button>
+          ${(skippedToday && r.skipReason === '이번만 제외')
+            ? `<button class="rp-c-unskip" type="button" title="이번만 제외 되돌리기" style="margin-left:auto; color:#2563eb">되돌리기</button>`
+            : `<button class="rp-c-skip" type="button" title="오늘 답방 대상에서만 빼기 (다음 스캔·내일 다시 등장)" style="margin-left:auto; color:#a16207">이번만 제외</button>`}
+          <button class="rp-c-exclude" type="button" title="이 commenter를 목록에서 영구 제외" style="color:#b91c1c">제외</button>
           ${latest ? `<a class="rp-c-link" target="_blank" href="${escapeHtml(latest.link)}">글 열기</a>` : ''}
         </div>
         <textarea class="rp-c-draft" rows="3" placeholder="Gemini 댓글이 여기에 표시됩니다. 직접 편집 가능.">${escapeHtml(text)}</textarea>
@@ -1204,6 +1207,20 @@ els.list.addEventListener('click', async (e) => {
     persistSoon();
     render();
     setStatus(`제외 해제 — ${r.userName || blogId}`, 'ok');
+  } else if (t.classList.contains('rp-c-skip')) {
+    // 이번만 제외 — 오늘 답방 대상에서만 뺀다(영구 제외 아님). 다음 스캔·내일 다시 등장.
+    r.skippedAt = Date.now();
+    r.skipReason = '이번만 제외';
+    r.selected = false;
+    persistSoon();
+    render();
+    setStatus(`이번만 제외 — ${r.userName || blogId} (다음에 다시 나와요)`, '');
+  } else if (t.classList.contains('rp-c-unskip')) {
+    r.skippedAt = null;
+    r.skipReason = null;
+    persistSoon();
+    render();
+    setStatus(`되돌림 — ${r.userName || blogId}`, 'ok');
   } else if (t.classList.contains('rp-c-autotype')) {
     if (running) { setStatus('이미 실행 중', 'err'); return; }
     const ta = card.querySelector('.rp-c-draft');

@@ -16,7 +16,56 @@ const KEYS = {
   cooldownMin: 'batch_cooldown_min_v1',
   spamKeywords: 'spam_keywords_v1',
   hiddenTabs: 'hidden_tabs_v1',
+  rankStore: 'keyword_rank_v1',
+  exposureSnaps: 'exposure_snap_v1',
+  visitorStore: 'visitor_hist_v1',
+  settingsPw: 'settings_pw_hash_v1',
+  guestMode: 'guest_mode_v1',
 };
+
+// ────────────────────────────────────────────────────────────
+// 손님 모드 — 남과 노트북 작업 시, 초안 작성 탭에서 "자동작성(블로그에 작성)"
+// 관련 UI를 숨겨 자동 포스팅 기능이 안 보이게 한다. (기능만 감춤, 초안 작성은 그대로)
+// ────────────────────────────────────────────────────────────
+export const GUEST_MODE_KEY = KEYS.guestMode;
+export async function getGuestMode() {
+  const data = await chrome.storage.local.get(KEYS.guestMode);
+  return data[KEYS.guestMode] === true;
+}
+export async function setGuestMode(on) {
+  await chrome.storage.local.set({ [KEYS.guestMode]: !!on });
+}
+
+// ────────────────────────────────────────────────────────────
+// 설정 잠금 — 설정(옵션) 진입 시 비밀번호를 요구한다.
+// 평문 대신 SHA-256 해시만 저장한다. (완벽한 보안은 아니고, 남이 실수로/몰래
+// 설정을 여는 걸 막는 용도)
+// ────────────────────────────────────────────────────────────
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function hasSettingsPassword() {
+  const data = await chrome.storage.local.get(KEYS.settingsPw);
+  return typeof data[KEYS.settingsPw] === 'string' && data[KEYS.settingsPw].length > 0;
+}
+
+export async function setSettingsPassword(pw) {
+  const hash = await sha256Hex(String(pw));
+  await chrome.storage.local.set({ [KEYS.settingsPw]: hash });
+}
+
+export async function clearSettingsPassword() {
+  await chrome.storage.local.remove(KEYS.settingsPw);
+}
+
+export async function verifySettingsPassword(pw) {
+  const data = await chrome.storage.local.get(KEYS.settingsPw);
+  const saved = data[KEYS.settingsPw];
+  if (!saved) return true; // 비밀번호 미설정이면 통과
+  return (await sha256Hex(String(pw))) === saved;
+}
 
 // 사이드패널 탭 보이기/숨기기 — 남이 내 크롬을 볼까 봐 특정 탭을 화면에서 감추는 용도.
 // 저장 형태: 숨긴 탭 이름(data-tab) 배열. 비어 있으면 전부 표시. (기능은 그대로, 표시만 감춤)
@@ -437,6 +486,135 @@ export async function clearAnalyses() {
 export async function getAnalysis(id) {
   const list = await getAnalysisStore();
   return list.find(x => x.id === id) || null;
+}
+
+// ────────────────────────────────────────────────────────────
+// 키워드 순위 추적 저장소 — 핀셋 키워드로 검색했을 때 내 글이 몇 위인지 날짜별로 기록.
+// 노출/미노출(이진값)로는 서서히 밀리는 랭킹을 못 봐서, 순위 자체를 시계열로 쌓는다.
+// 구조: { [keyword]: { keyword, addedAt, logNo, postTitle, history: [ { at, rank, logNo, top } ] } }
+//   rank: 숫자(=순위) | null(검색은 됐으나 상위권 밖) — 조회 실패는 저장하지 않는다.
+//   top: 그 회차에 파싱된 결과 개수(=몇 위까지 훑었는지, 참고용).
+//   logNo/postTitle: 이 키워드를 뽑은 원본 게시글(게시글별 그룹핑용). 수동 추가는 비어있을 수 있음(→미분류).
+// ────────────────────────────────────────────────────────────
+const RANK_HISTORY_MAX = 60;
+async function getRankStore() {
+  const data = await chrome.storage.local.get(KEYS.rankStore);
+  return data[KEYS.rankStore] || {};
+}
+async function setRankStore(store) {
+  await chrome.storage.local.set({ [KEYS.rankStore]: store });
+}
+export async function listRankKeywords() {
+  const store = await getRankStore();
+  return Object.values(store).sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+}
+export async function addRankKeyword(keyword, meta = {}) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return null;
+  const store = await getRankStore();
+  if (!store[kw]) {
+    store[kw] = { keyword: kw, addedAt: Date.now(), history: [], logNo: meta.logNo || null, postTitle: meta.postTitle || '' };
+  } else if (meta.logNo && !store[kw].logNo) {
+    // 기존(미분류) 키워드에 게시글 정보가 없으면 채워 연결한다.
+    store[kw].logNo = meta.logNo;
+    if (meta.postTitle) store[kw].postTitle = meta.postTitle;
+  } else if (meta.logNo && store[kw].logNo === meta.logNo && meta.postTitle && store[kw].postTitle !== meta.postTitle) {
+    // 같은 글인데 네이버에서 제목을 바꿨으면 최신 제목으로 갱신(재스캔 시 반영).
+    store[kw].postTitle = meta.postTitle;
+  }
+  await setRankStore(store);
+  return store[kw];
+}
+// 네이버에서 글 제목을 바꾼 걸 순위 추적에도 반영 — logNo→최신 제목 맵으로
+// 그 글에 묶인 모든 키워드의 postTitle을 최신화한다. (재스캔 시 호출)
+// 반환: 실제로 제목이 바뀐 키워드 수.
+export async function syncRankPostTitles(logNoToTitle = {}) {
+  const store = await getRankStore();
+  let changed = 0;
+  for (const rec of Object.values(store)) {
+    if (!rec.logNo) continue;
+    const t = logNoToTitle[rec.logNo];
+    if (t && rec.postTitle !== t) { rec.postTitle = t; changed++; }
+  }
+  if (changed) await setRankStore(store);
+  return changed;
+}
+// 키워드를 특정 게시글로 (재)연결 — '기타(미분류)'에 있던 걸 실제 글로 이동하거나 옮길 때.
+// addRankKeyword는 logNo가 이미 있으면 안 덮지만, 이 함수는 항상 덮어쓴다.
+export async function setRankKeywordPost(keyword, meta = {}) {
+  const kw = String(keyword || '').trim();
+  const store = await getRankStore();
+  if (!store[kw]) return null;
+  store[kw].logNo = meta.logNo || null;
+  store[kw].postTitle = meta.postTitle || '';
+  await setRankStore(store);
+  return store[kw];
+}
+export async function removeRankKeyword(keyword) {
+  const store = await getRankStore();
+  delete store[String(keyword || '').trim()];
+  await setRankStore(store);
+}
+export async function clearRankKeywords() {
+  await setRankStore({});
+}
+export async function pushRankSnapshot(keyword, snap) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return;
+  const store = await getRankStore();
+  if (!store[kw]) store[kw] = { keyword: kw, addedAt: Date.now(), history: [] };
+  store[kw].history.push({ at: Date.now(), rank: snap.rank ?? null, logNo: snap.logNo || null, top: snap.top || 0 });
+  if (store[kw].history.length > RANK_HISTORY_MAX) {
+    store[kw].history = store[kw].history.slice(-RANK_HISTORY_MAX);
+  }
+  await setRankStore(store);
+  return store[kw];
+}
+
+// ────────────────────────────────────────────────────────────
+// 노출 일괄점검 스냅샷 저장소 — 회귀 감지("지난번 대비 새로 빠진 글")용.
+// 매 점검마다 { at, byLogNo: { [logNo]: { status, title } } } 한 개를 쌓고,
+// 최신 스냅샷과 직전 스냅샷을 비교해 exposed→notfound로 바뀐 글을 찾아낸다.
+// 구조: [ { at, byLogNo } ] (최신이 뒤). 최근 EXPOSURE_SNAP_MAX개만 보관.
+// ────────────────────────────────────────────────────────────
+const EXPOSURE_SNAP_MAX = 12;
+export async function getExposureSnaps() {
+  const data = await chrome.storage.local.get(KEYS.exposureSnaps);
+  return data[KEYS.exposureSnaps] || [];
+}
+export async function pushExposureSnap(byLogNo) {
+  const list = await getExposureSnaps();
+  list.push({ at: Date.now(), byLogNo: byLogNo || {} });
+  const trimmed = list.slice(-EXPOSURE_SNAP_MAX);
+  await chrome.storage.local.set({ [KEYS.exposureSnaps]: trimmed });
+  return trimmed;
+}
+
+// ────────────────────────────────────────────────────────────
+// 방문자수 이력 저장소 — 일별 방문자수를 시계열로 쌓는다.
+// 네이버 NVisitorgp4Ajax는 최근 5일치만 주므로, 자주 조회해 날짜별로 누적한다.
+// 슈퍼멤버스 등급은 블로그 영향력(≈트래픽)에 좌우되므로 이 추세가 등급 유지의 선행지표.
+// 구조: { [YYYYMMDD]: count }. 오늘치는 하루 중 계속 늘어나므로 최신값으로 덮어쓴다.
+// ────────────────────────────────────────────────────────────
+const VISITOR_HIST_MAX = 730; // 약 2년치
+export async function getVisitorHist() {
+  const data = await chrome.storage.local.get(KEYS.visitorStore);
+  return data[KEYS.visitorStore] || {};
+}
+// counts: { 'YYYYMMDD': number } — 있는 날짜는 덮어쓰고 새 날짜는 추가.
+export async function mergeVisitorCounts(counts) {
+  const store = await getVisitorHist();
+  for (const [d, c] of Object.entries(counts || {})) {
+    const n = parseInt(c, 10);
+    if (!/^\d{8}$/.test(d) || Number.isNaN(n)) continue;
+    store[d] = n;
+  }
+  // 날짜순 정렬 후 최근 VISITOR_HIST_MAX일만 보관
+  const keys = Object.keys(store).sort();
+  const trimmed = {};
+  for (const d of keys.slice(-VISITOR_HIST_MAX)) trimmed[d] = store[d];
+  await chrome.storage.local.set({ [KEYS.visitorStore]: trimmed });
+  return trimmed;
 }
 
 // ────────────────────────────────────────────────────────────
