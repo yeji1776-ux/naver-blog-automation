@@ -104,7 +104,14 @@ cd /Users/imac/dev/naver-blog-automation/server && npm run discover
 - **서버 재시작** — `im.jaeho.naver-blog-server` kickstart. `텔레그램: 설정됨` 로드 + 확장 브리지 재연결(`bridge.connected:true`) 확인. `notify()` end-to-end `{ok:true}`.
 - **팝콘 학습물** — 스킬 `~/.hermes/skills/software-development/t-hare-blog-server/`(자산 `my-ai-skills/hermes-skills/010`) + 서비스문서 `~/imac-dev/docs/services/naver-blog-automation.md` + `~/.hermes/workspace/AGENTS.md` 색인 1줄.
 
+## 6. 창구 이전 — 전용 공용 그룹 (2026-07-21 후속)
+와이프 참여를 위해 **개인 Automation 그룹과 분리**. 구 토픽 2699 → **전용 그룹 "하레블로그" `chat_id -5243228950`**(재호+와이프, 봇 @teo_eve_bot **admin**).
+- `server/.env` `TELEGRAM_CHAT_ID=-5243228950`(기본 그룹, thread 없음) 재배선 + 재시작 + `notify()` `{ok:true}` 검증.
+- **구 토픽 2699 삭제**(deleteForumTopic). 스킬/서비스문서/AGENTS.md/자산레포(010 v1.0.1) 새 그룹으로 갱신.
+- **권한:** 명령권=재호만(`TELEGRAM_ALLOWED_USERS`). 와이프=허용목록 밖 → 팝콘이 명령 무시, 알림 열람+폰 웹앱 승인만(팝콘 개인권한 미노출).
+- ⚠️ 기본 그룹이 슈퍼그룹 승격되면 id가 `-100…`으로 바뀜 → 그때 `.env`·문서 재배선.
+
 ### 남은 권장 후속
 - **브랜치 → main 병합**: 이 브랜치(`feat/hermes-telegram-bridge`)를 main에 병합해야 telegram.js 변경이 영속화된다(현재 라이브 서버는 동작 중이나, main 워킹트리에 unstaged로 적용된 상태 — main엔 별개 auth-gate WIP도 있음).
-- **수용 테스트**: 텔레그램 "🌸 하레 블로그" 토픽에서 "블로그 대기 몇 건?" 전송 → 팝콘 응답 확인(무응답 시 팝콘 @멘션).
+- **수용 테스트**: "하레블로그" 그룹에서 재호가 "블로그 대기 몇 건?" 전송 → 팝콘 응답 확인.
 - **(선택) Notion 키 인벤토리**: @teo_eve_bot 토큰이 blog `server/.env`에도 저장됨 — "API 키/클라이언트 값 관리" DB의 해당 항목 Storage/Used By 갱신.
