@@ -91,6 +91,17 @@ export function requestDiscover(feature = 'all') {
   return { ok: true, feature };
 }
 
+// 웹앱 → 서버 → 확장: 진행 중 발견 멈춤 요청. 확장 발견 루프가 다음 반복에서 빠져나온다.
+// (즉시 중단 아님 — 진행 중 항목 하나 끝난 뒤. 부분 결과는 저장됨.)
+export function requestDiscoverStop() {
+  if (!discover.running) return { ok: false, reason: 'not-running' };
+  if (!extSocket || extSocket.readyState !== 1) return { ok: false, reason: 'ext-disconnected' };
+  if (!send({ type: 'discover.stop' })) return { ok: false, reason: 'send-failed' };
+  discover = { ...discover, stopping: true };
+  log('→ discover.stop');
+  return { ok: true };
+}
+
 function onResult(msg) {
   if (!pending || msg.jobId !== pending.jobId) return; // 짝 안 맞는 결과 무시
   const id = pending.id;
@@ -176,7 +187,7 @@ function finishJobSilent() {
 export function bridgeStatus() {
   return {
     connected: !!(extSocket && extSocket.readyState === 1), busy, dayHardStopped,
-    discover: { running: discover.running, feature: discover.feature, last: discover.last },
+    discover: { running: discover.running, feature: discover.feature, stopping: !!discover.stopping, last: discover.last },
   };
 }
 

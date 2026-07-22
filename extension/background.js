@@ -5,6 +5,7 @@ import { initSync, syncTick, onStorageChanged } from './bridge/sync.js';
 // 자동 발견 (Phase 3 무인화) — 주기 댓글 스크랩(답글) + 댓글자 답방.
 import { discoverReply } from './bridge/discover-reply.js';
 import { discoverVisitback } from './bridge/discover-visitback.js';
+import { clearDiscoverStop, requestDiscoverStop } from './bridge/discover-control.js';
 import { DISCOVER_INTERVAL_MIN } from './bridge/bridge-config.js';
 
 // 발견 실행 — feature: 'reply' | 'visitback' | 'all'.
@@ -12,6 +13,7 @@ import { DISCOVER_INTERVAL_MIN } from './bridge/bridge-config.js';
 // MV3 SW가 도중에 죽지 않도록 keepalive로 감싼다(setReplyStore/setVisitStore까지 완주 보장).
 // 'all'은 답글→답방 순서(답방은 답글이 채운 reply_store를 읽으므로).
 async function runDiscovery(feature = 'all') {
+  clearDiscoverStop();   // 새 발견 시작 시 이전 멈춤요청 해제
   startKeepAlive();
   const out = {};
   try {
@@ -84,6 +86,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then((r) => sendResponse?.({ ok: true, result: r }))
       .catch((e) => sendResponse?.({ ok: false, reason: e.message }));
     return true; // 비동기 응답
+  }
+  // 웹앱 → 서버 → offscreen(WS discover.stop) → 여기: 진행 중 발견에 멈춤 요청.
+  if (msg?.type === 'BRIDGE_DISCOVER_STOP') {
+    requestDiscoverStop();
+    sendResponse?.({ ok: true });
+    return false;
   }
   // 브리지 메시지(offscreen → SW)는 비동기 응답이므로 true 반환.
   if (msg?.type === 'BRIDGE_SUBMIT' || msg?.type === 'BRIDGE_CANCEL') {

@@ -9,7 +9,7 @@ import { applyPush, pullSince, getSyncStore, serverWrite } from '../db/repos/syn
 import { addFriend, listFriends } from '../db/repos/friends.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
 import { kickDraft, draftVisitByType, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
-import { kickDispatch, bridgeStatus, requestDiscover } from './ws.js';
+import { kickDispatch, bridgeStatus, requestDiscover, requestDiscoverStop } from './ws.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(config.root, 'web');
@@ -102,6 +102,13 @@ export function buildApp() {
     kickDraft(feature === 'all' ? null : feature);
     const r = requestDiscover(feature); // 새 발견도 요청(완료 시 또 초안화).
     if (!r.ok) return res.status(r.reason === 'ext-disconnected' ? 503 : 500).json(r);
+    res.json(r);
+  });
+
+  // 웹앱 → 진행 중 발견 멈춤. 확장 루프가 진행 중 항목 하나 끝낸 뒤 중단(부분 결과 저장).
+  app.post('/api/discover/stop', (_req, res) => {
+    const r = requestDiscoverStop();
+    if (!r.ok) return res.status(r.reason === 'not-running' ? 409 : 503).json(r);
     res.json(r);
   });
 

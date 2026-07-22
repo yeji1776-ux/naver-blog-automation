@@ -7,6 +7,7 @@ import { getSettings, getReplyStore, setReplyStore } from '../lib/settings.js';
 import { fetchRecentPosts, fetchPostInfo, postViewUrl } from '../lib/naver-scrape.js';
 import { scrapeCommentsPageScript } from '../lib/comment-scrape.js';
 import { isBridgeEnabled } from './bridge-config.js';
+import { isDiscoverStopRequested } from './discover-control.js';
 
 function log(...a) { console.log('[discover-reply]', ...a); }
 
@@ -96,6 +97,7 @@ export async function discoverReply() {
     const store = await getReplyStore();
     let scrapedComments = 0;
     for (const p of posts) {
+      if (isDiscoverStopRequested()) { log('멈춤 요청 — 발견 중단(부분 저장)'); break; }
       if (!p.logNo) continue;
       const [info, comments] = await Promise.all([
         fetchPostInfo(myBlogId, p.logNo).catch(() => null),
@@ -115,8 +117,9 @@ export async function discoverReply() {
       };
     }
     await setReplyStore(store); // → onChanged → 동기화 → 서버 투영
-    log(`발견 완료: 글 ${posts.length}개, 댓글 ${scrapedComments}개 → 저장/동기화`);
-    return { posts: posts.length, comments: scrapedComments };
+    const stopped = isDiscoverStopRequested();
+    log(`발견 ${stopped ? '중단' : '완료'}: 글 ${posts.length}개, 댓글 ${scrapedComments}개 → 저장/동기화`);
+    return { posts: posts.length, comments: scrapedComments, stopped };
   } catch (e) {
     log('오류', e.message);
   } finally {

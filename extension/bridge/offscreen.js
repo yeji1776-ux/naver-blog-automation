@@ -67,6 +67,12 @@ async function onMessage(raw) {
     return;
   }
 
+  if (msg.type === 'discover.stop') {
+    log('discover.stop 수신 — 발견 중단 요청');
+    chrome.runtime.sendMessage({ type: 'BRIDGE_DISCOVER_STOP' }, () => void chrome.runtime.lastError);
+    return;
+  }
+
   if (msg.type === 'ping') { send({ type: 'pong', t: msg.t }); return; }
 }
 

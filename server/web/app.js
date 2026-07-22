@@ -10,6 +10,7 @@ const approveSelEl = document.getElementById('approveSel');
 const skipSelEl = document.getElementById('skipSel');
 const discEl = document.querySelector('.discover');
 const discStatusEl = document.getElementById('disc-status');
+const discStopEl = document.getElementById('disc-stop');
 
 // 기능(feature) 메타 — 라벨/짧은칩/정렬순서. 답방을 주로 쓰므로 답방을 맨 위(order 1)로.
 const FEATURES = {
@@ -297,7 +298,13 @@ function renderStatus(st) {
 const FEAT_KO = { reply: '새 답글', visitback: '답방', all: '댓글' };
 function renderDiscover(d, connected) {
   const running = !!d?.running;
+  const stopping = !!d?.stopping;
   for (const btn of document.querySelectorAll('.disc-btn')) btn.disabled = !connected || running;
+  if (discStopEl) {
+    discStopEl.hidden = !running;
+    discStopEl.disabled = !running || stopping;
+    discStopEl.textContent = stopping ? '멈추는 중…' : '⏹ 발견 멈추기';
+  }
   if (running) {
     discStatusEl.textContent = `🔍 ${FEAT_KO[d.feature] || '댓글'} 찾는 중… (1~2분, 끝나면 아래에 올라와요)`;
     discStatusEl.hidden = false;
@@ -331,6 +338,18 @@ discEl?.addEventListener('click', async (e) => {
     toast(String(err.message).includes('503') ? '하레봇 크롬(확장) 연결 안 됨' : `요청 실패: ${err.message}`);
   } finally {
     refresh(); // 서버 상태(running=true) 즉시 반영
+  }
+});
+
+discStopEl?.addEventListener('click', async () => {
+  discStopEl.disabled = true;
+  try {
+    await jpost('/api/discover/stop', {});
+    toast('멈추는 중… 진행 중 항목 끝나면 정지돼요');
+  } catch (err) {
+    toast(String(err.message).includes('409') ? '진행 중인 발견이 없어요' : `요청 실패: ${err.message}`);
+  } finally {
+    refresh();
   }
 });
 

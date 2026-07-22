@@ -6,6 +6,7 @@
 import { getSettings, getReplyStore, getVisitStore, setVisitStore } from '../lib/settings.js';
 import { fetchRecentPosts } from '../lib/naver-scrape.js';
 import { isBridgeEnabled } from './bridge-config.js';
+import { isDiscoverStopRequested } from './discover-control.js';
 
 function log(...a) { console.log('[discover-visitback]', ...a); }
 
@@ -84,6 +85,7 @@ export async function discoverVisitback({ maxCommenters = 40 } = {}) {
     const nowMs = Date.now();
     let enriched = 0;
     for (const cm of commenters) {
+      if (isDiscoverStopRequested()) { log('멈춤 요청 — 발견 중단(부분 저장)'); break; }
       let latestPost = null;
       try {
         const posts = await fetchRecentPosts(cm.blogId, 1);
@@ -118,8 +120,9 @@ export async function discoverVisitback({ maxCommenters = 40 } = {}) {
       };
     }
     await setVisitStore(store); // → onChanged → 동기화 → 서버 투영
-    log(`발견 완료: 댓글자 ${commenters.length}명, 최신글 ${enriched}건 → 저장/동기화`);
-    return { commenters: commenters.length, enriched };
+    const stopped = isDiscoverStopRequested();
+    log(`발견 ${stopped ? '중단' : '완료'}: 댓글자 ${commenters.length}명, 최신글 ${enriched}건 → 저장/동기화`);
+    return { commenters: commenters.length, enriched, stopped };
   } catch (e) {
     log('오류', e.message);
   } finally {
