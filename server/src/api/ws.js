@@ -74,7 +74,7 @@ function finishJob() {
 
 // 웹앱 → 서버 → 확장: on-demand 발견 요청. 확장의 정본 발견 함수를 원격 실행시킨다.
 // feature: 'reply' | 'visitback' | 'all'. 즉시 반환(발견은 확장에서 수 분 비동기 진행).
-export function requestDiscover(feature = 'all') {
+export function requestDiscover(feature = 'all', opts = {}) {
   if (!extSocket || extSocket.readyState !== 1) return { ok: false, reason: 'ext-disconnected' };
   if (discover.timer) clearTimeout(discover.timer);
   discover = {
@@ -82,7 +82,7 @@ export function requestDiscover(feature = 'all') {
     // 안전장치: 확장이 결과를 안 돌려주면 6분 후 진행중 해제.
     timer: setTimeout(() => { discover = { ...discover, running: false, timer: null }; }, 6 * 60 * 1000),
   };
-  if (!send({ type: 'discover.run', feature })) {
+  if (!send({ type: 'discover.run', feature, opts })) {
     if (discover.timer) clearTimeout(discover.timer);
     discover = { ...discover, running: false, timer: null };
     return { ok: false, reason: 'send-failed' };

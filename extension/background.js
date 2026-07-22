@@ -12,13 +12,16 @@ import { DISCOVER_INTERVAL_MIN } from './bridge/bridge-config.js';
 // 확장의 기존 발견 함수(정본)를 그대로 호출하되, 백그라운드 탭을 여닫는 장시간 작업이라
 // MV3 SW가 도중에 죽지 않도록 keepalive로 감싼다(setReplyStore/setVisitStore까지 완주 보장).
 // 'all'은 답글→답방 순서(답방은 답글이 채운 reply_store를 읽으므로).
-async function runDiscovery(feature = 'all') {
+async function runDiscovery(feature = 'all', opts = {}) {
   clearDiscoverStop();   // 새 발견 시작 시 이전 멈춤요청 해제
   startKeepAlive();
   const out = {};
+  const { mode, scanN, commentCutoff } = opts || {};
   try {
-    if (feature === 'reply' || feature === 'all') out.reply = await discoverReply();
-    if (feature === 'visitback' || feature === 'all') out.visitback = await discoverVisitback();
+    // 답방 단독이라도 scanN이 오면 내 글 댓글을 먼저 새로 스크랩(최신 댓글자 반영).
+    const doReply = feature === 'reply' || feature === 'all' || (feature === 'visitback' && scanN);
+    if (doReply) out.reply = await discoverReply({ recentN: scanN });
+    if (feature === 'visitback' || feature === 'all') out.visitback = await discoverVisitback({ mode, commentCutoff });
   } finally {
     stopKeepAlive();
   }
@@ -82,7 +85,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   // 웹앱 → 서버 → offscreen(WS) → 여기: on-demand 발견 요청. 정본 발견 함수를 실행하고 결과 회신.
   if (msg?.type === 'BRIDGE_DISCOVER') {
-    runDiscovery(msg.feature)
+    runDiscovery(msg.feature, msg.opts)
       .then((r) => sendResponse?.({ ok: true, result: r }))
       .catch((e) => sendResponse?.({ ok: false, reason: e.message }));
     return true; // 비동기 응답

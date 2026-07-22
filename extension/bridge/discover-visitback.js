@@ -37,11 +37,12 @@ function stripCdata(s) {
 }
 
 // reply_store에서 내 글에 댓글 단 사람들을 blogId별로 모은다(내 댓글·답글·삭제 제외).
-function collectCommenters(replyStore, myBlogId) {
+function collectCommenters(replyStore, myBlogId, mode = 'all') {
   const byBlogId = new Map();
   for (const [logNo, s] of Object.entries(replyStore || {})) {
     for (const c of s.comments || []) {
       if (c.isReply || c.deleted || c.isMine) continue;
+      if (mode === 'replied' && (!c.submittedAt || c.autoDone)) continue; // '답글 단 사람만'
       const blogId = blogIdFromUrl(c.userBlogUrl);
       if (!blogId || blogId === myBlogId) continue;
       const cur = byBlogId.get(blogId) || {
@@ -65,7 +66,7 @@ function collectCommenters(replyStore, myBlogId) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let running = false;
 
-export async function discoverVisitback({ maxCommenters = 40 } = {}) {
+export async function discoverVisitback({ maxCommenters = 40, mode = 'all', commentCutoff = 0 } = {}) {
   if (!(await isBridgeEnabled())) return;
   if (running) { log('이미 실행 중 — 건너뜀'); return; }
   running = true;
@@ -75,7 +76,9 @@ export async function discoverVisitback({ maxCommenters = 40 } = {}) {
     if (!myBlogId) { log('내 블로그 ID 미설정 — 건너뜀'); return; }
 
     const replyStore = await getReplyStore();
-    let commenters = collectCommenters(replyStore, myBlogId);
+    let commenters = collectCommenters(replyStore, myBlogId, mode);
+    // 이후 댓글만(컷오프) — 마지막 댓글 시각이 기준 이후인 사람만.
+    if (commentCutoff) commenters = commenters.filter((c) => (c.lastCommentAt || 0) >= commentCutoff);
     // 최근 댓글자 우선, 상한.
     commenters.sort((a, b) => (b.lastCommentAt || 0) - (a.lastCommentAt || 0));
     commenters = commenters.slice(0, maxCommenters);

@@ -98,9 +98,15 @@ export function buildApp() {
   // 완료 시 push → 자동 초안화 → 이 큐에 등장). 연결 없으면 503.
   app.post('/api/discover', (req, res) => {
     const feature = ['reply', 'visitback', 'all'].includes(req.body?.feature) ? req.body.feature : 'all';
+    // 발견 옵션(확장으로 전달): mode(전 댓글자/답글단사람) · scanN(내 글 최근 몇 개 새로 스캔) · commentCutoff(이후 댓글만).
+    const opts = {
+      mode: ['all', 'replied'].includes(req.body?.mode) ? req.body.mode : undefined,
+      scanN: Number(req.body?.scanN) || undefined,
+      commentCutoff: Number(req.body?.commentCutoff) || undefined,
+    };
     // 이미 쌓인 해당 feature의 'new' 백로그를 즉시 초안화 시작(발견 완료를 안 기다리고).
     kickDraft(feature === 'all' ? null : feature);
-    const r = requestDiscover(feature); // 새 발견도 요청(완료 시 또 초안화).
+    const r = requestDiscover(feature, opts); // 새 발견도 요청(완료 시 또 초안화).
     if (!r.ok) return res.status(r.reason === 'ext-disconnected' ? 503 : 500).json(r);
     res.json(r);
   });

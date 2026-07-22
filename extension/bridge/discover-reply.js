@@ -84,7 +84,7 @@ async function scrapeCommentsViaTab(myBlogId, logNo) {
 
 let running = false;
 
-export async function discoverReply() {
+export async function discoverReply({ recentN } = {}) {
   if (!(await isBridgeEnabled())) return;
   if (running) { log('이미 실행 중 — 건너뜀'); return; }
   running = true;
@@ -92,8 +92,8 @@ export async function discoverReply() {
     const s = await getSettings();
     const myBlogId = s.myBlogId;
     if (!myBlogId) { log('내 블로그 ID 미설정 — 건너뜀'); return; }
-    const recentN = Number(s.recentN) || 5;
-    const posts = await fetchRecentPosts(myBlogId, recentN);
+    const rn = Number(recentN) || Number(s.recentN) || 5;
+    const posts = await fetchRecentPosts(myBlogId, rn);
     const store = await getReplyStore();
     let scrapedComments = 0;
     for (const p of posts) {

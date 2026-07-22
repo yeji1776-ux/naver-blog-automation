@@ -326,13 +326,42 @@ function renderDiscover(d, connected) {
   }
 }
 
+// 발견 옵션(대상모드·스캔개수·컷오프) — 읽기 + localStorage 보존.
+const OPT_KEYS = { mode: 'disc_mode', scan: 'disc_scan', cutoff: 'disc_cutoff' };
+function discoverOpts() {
+  const mode = document.getElementById('disc-mode')?.value || 'all';
+  const scanN = Number(document.getElementById('disc-scan')?.value) || undefined;
+  const cv = document.getElementById('disc-cutoff')?.value;
+  const commentCutoff = cv ? new Date(cv).getTime() : undefined;
+  return { mode, scanN, commentCutoff };
+}
+function initDiscoverOpts() {
+  const m = document.getElementById('disc-mode');
+  const s = document.getElementById('disc-scan');
+  const c = document.getElementById('disc-cutoff');
+  try {
+    const sm = localStorage.getItem(OPT_KEYS.mode); if (m && sm) m.value = sm;
+    const ss = localStorage.getItem(OPT_KEYS.scan); if (s && ss) s.value = ss;
+    const sc = localStorage.getItem(OPT_KEYS.cutoff); if (c && sc) c.value = sc;
+  } catch (_) {}
+  const save = (k, el) => el?.addEventListener('change', () => { try { localStorage.setItem(k, el.value); } catch (_) {} });
+  save(OPT_KEYS.mode, m); save(OPT_KEYS.scan, s); save(OPT_KEYS.cutoff, c);
+  document.getElementById('disc-cutoff-reset')?.addEventListener('click', () => {
+    if (c) c.value = '';
+    try { localStorage.removeItem(OPT_KEYS.cutoff); } catch (_) {}
+    toast('컷오프 해제');
+  });
+}
+initDiscoverOpts();
+
 discEl?.addEventListener('click', async (e) => {
   const btn = e.target.closest('.disc-btn');
   if (!btn || btn.disabled) return;
   const feature = btn.dataset.feature;
+  const opts = discoverOpts();
   for (const b of document.querySelectorAll('.disc-btn')) b.disabled = true; // 즉시 비활성(중복요청 방지)
   try {
-    await jpost('/api/discover', { feature });
+    await jpost('/api/discover', { feature, ...opts });
     toast(`${FEAT_KO[feature] || '댓글'} 찾는 중… 잠시 후 새 초안이 올라와요`);
   } catch (err) {
     toast(String(err.message).includes('503') ? '하레봇 크롬(확장) 연결 안 됨' : `요청 실패: ${err.message}`);

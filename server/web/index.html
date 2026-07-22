@@ -15,6 +15,26 @@
       <button class="disc-btn" data-feature="reply" type="button">🔍 새 답글 찾기</button>
       <button class="disc-btn" data-feature="visitback" type="button">🔍 답방 찾기</button>
     </div>
+    <div class="disc-opts">
+      <label>대상
+        <select id="disc-mode">
+          <option value="all">전 댓글자</option>
+          <option value="replied">답글 단 사람만</option>
+        </select>
+      </label>
+      <label>스캔
+        <select id="disc-scan">
+          <option value="">안 함</option>
+          <option value="3">내 글 최근 3</option>
+          <option value="5">내 글 최근 5</option>
+          <option value="10">내 글 최근 10</option>
+        </select>
+      </label>
+    </div>
+    <div class="disc-opts">
+      <label>이후 댓글만 <input id="disc-cutoff" type="datetime-local" /></label>
+      <button id="disc-cutoff-reset" class="btn-mini" type="button">리셋</button>
+    </div>
     <button id="disc-stop" class="disc-stop" type="button" hidden>⏹ 발견 멈추기</button>
     <div id="disc-status" class="disc-status" hidden></div>
     <div class="reset">

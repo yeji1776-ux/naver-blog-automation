@@ -61,7 +61,7 @@ async function onMessage(raw) {
     const feature = msg.feature || 'all';
     log('discover.run 수신', feature);
     send({ type: 'discover.ack', feature });
-    const result = await delegateToSW({ type: 'BRIDGE_DISCOVER', feature });
+    const result = await delegateToSW({ type: 'BRIDGE_DISCOVER', feature, opts: msg.opts || {} });
     log('discover 완료', feature, result);
     send({ type: 'discover.result', feature, ...result });
     return;

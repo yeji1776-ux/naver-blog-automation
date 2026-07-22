@@ -17,6 +17,10 @@ header .sub { margin-top:2px; font-size:12px; color:var(--sub); font-weight:500;
 .disc-status { margin-top:6px; font-size:12px; color:var(--sub); }
 .disc-stop { margin-top:6px; width:100%; border:1px solid #ffd7d2; background:#fff; color:#d70015; border-radius:10px; padding:8px; font-size:13px; font-weight:600; }
 .disc-stop:disabled { opacity:.5; }
+/* 발견 옵션(대상모드·스캔·컷오프) */
+.disc-opts { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px; font-size:12px; color:var(--sub); }
+.disc-opts label { display:inline-flex; gap:4px; align-items:center; }
+.disc-opts select, .disc-opts input { font-size:12px; padding:4px 6px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); }
 
 /* 수집 초기화(비우기) — 보조/파괴 액션이라 눈에 덜 띄게 */
 .reset { display:flex; gap:8px; margin-top:6px; }
