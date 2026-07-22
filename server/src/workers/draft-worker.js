@@ -4,7 +4,7 @@
 // ⚠️ 방문 댓글엔 하레 1인칭 후기 말투 샘플 미주입(안 한 경험 지어냄 방지).
 import { needingDraft, setDraft, setStatus, countDrafted } from '../db/repos/queue.js';
 import { fetchPostBody } from '../lib/naver-scrape.js';
-import { buildVisitComment, buildReplyToComment } from '../lib/prompts.js';
+import { buildVisitComment, buildVisitCommentGeneric, buildReplyToComment } from '../lib/prompts.js';
 import { generate } from '../lib/gemini.js';
 import { config, requireGemini } from '../config.js';
 import { notify } from '../notify/telegram.js';
@@ -24,6 +24,16 @@ async function draftVisit(row) {
   const excerpt = `## 제목\n${row.title || ''}\n\n## 본문\n${(body || '').slice(0, 1800)}`;
   const p = buildVisitComment({ postExcerpt: excerpt });
   return runGemini(p, 0.85);
+}
+
+// 특정 생성유형으로 방문 댓글 재생성 — type: 'custom'(본문 읽고 공감) | 'generic'(일반 인사).
+// 웹앱 카드의 '맞춤 다시'/'일반 인사' 버튼이 호출한다.
+export async function draftVisitByType(row, type = 'custom') {
+  if (type === 'generic') {
+    const p = buildVisitCommentGeneric({ postTitle: row.title || '' });
+    return runGemini(p, 0.95);
+  }
+  return draftVisit(row);
 }
 
 async function draftReply(row) {

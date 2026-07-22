@@ -81,6 +81,28 @@ function card(item) {
   row.append(approve, skip);
 
   el.append(...el2, ta, row);
+
+  // 답방 카드 보조 액션(확장 이웃답방 기능 이식): 생성유형 재생성 · 복사 · 지인 · 제외
+  if (item.feature === 'visitback') {
+    const row2 = document.createElement('div'); row2.className = 'row2';
+    const mk = (label, cls, on) => {
+      const b = document.createElement('button');
+      b.className = 'btn-mini' + (cls ? ' ' + cls : '');
+      b.textContent = label; b.onclick = on; return b;
+    };
+    row2.append(
+      mk('맞춤 다시', '', () => redraft(el, item, ta, 'custom')),
+      mk('일반 인사', '', () => redraft(el, item, ta, 'generic')),
+      mk('복사', '', async () => { try { await navigator.clipboard.writeText(ta.value); toast('복사됨'); } catch { toast('복사 실패'); } }),
+      mk('+지인', '', () => quietPost(`/api/item/${encodeURIComponent(item.id)}/friend`, {}, '지인 등록됨')),
+      mk('제외', 'btn-exclude', () => {
+        if (confirm(`${item.userName || item.blogId || '이 사람'} — 앞으로 답방 대상에서 제외할까요?\n(확장 발견에서도 제외됩니다)`))
+          act(el, `/api/item/${encodeURIComponent(item.id)}/exclude`, {}, '제외됨');
+      }),
+    );
+    el.append(row2);
+  }
+
   return el;
 }
 
@@ -95,6 +117,23 @@ async function act(el, path, body, okMsg) {
     el.classList.remove('busy');
     toast(`실패: ${e.message}`);
   }
+}
+
+// 카드를 지우지 않는 POST(지인 등록 등) — 성공/실패 토스트만.
+async function quietPost(path, body, okMsg) {
+  try { await jpost(path, body); toast(okMsg); }
+  catch (e) { toast(`실패: ${e.message}`); }
+}
+
+// 초안 재생성(맞춤/일반) — 카드 유지, 텍스트영역만 갱신.
+async function redraft(el, item, ta, type) {
+  el.classList.add('busy');
+  try {
+    const r = await jpost(`/api/item/${encodeURIComponent(item.id)}/redraft`, { type });
+    if (r.draft) ta.value = r.draft;
+    toast(type === 'generic' ? '일반 인사로 다시 생성' : '맞춤형으로 다시 생성');
+  } catch (e) { toast(`실패: ${e.message}`); }
+  finally { el.classList.remove('busy'); }
 }
 
 function finishRemoval() {

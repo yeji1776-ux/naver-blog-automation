@@ -22,6 +22,13 @@ header .sub { margin-top:2px; font-size:12px; color:var(--sub); font-weight:500;
 .reset-btn:active { background:#fff1f0; border-color:#ffb3ab; color:#d70015; }
 .reset-btn:disabled { opacity:.5; }
 
+/* 답방 카드 보조 액션 (재생성·복사·지인·제외) */
+.row2 { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.btn-mini { font-size:12px; padding:6px 10px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--sub); }
+.btn-mini:active { background:#f0f0f2; }
+.btn-mini.btn-exclude { color:#d70015; border-color:#ffd7d2; }
+.btn-mini.btn-exclude:active { background:#fff1f0; }
+
 /* 필터 칩 */
 .filters { display:flex; gap:6px; margin-top:10px; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
 .filters::-webkit-scrollbar { display:none; }

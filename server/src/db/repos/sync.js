@@ -113,6 +113,13 @@ export function pullSince(cursor = 0) {
   return { records, cursor: maxCursor };
 }
 
+// 특정 store의 현재 값(JSON 파싱)을 반환. 없으면 null.
+// (웹앱 '제외'/'지인' write-back의 read-modify-write용 — sync_record가 확장 store의 정본 미러.)
+export function getSyncStore(store) {
+  const row = getDb().prepare('SELECT value_json FROM sync_record WHERE store = ?').get(store);
+  return row ? safeParse(row.value_json) : null;
+}
+
 // 서버가 확장 store를 수정(역투영)할 때 사용 — origin='server'로 기록.
 export function serverWrite(store, value) {
   getDb().prepare(`

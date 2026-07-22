@@ -4,10 +4,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
-import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, countByStatus, recent, deletePending } from '../db/repos/queue.js';
-import { applyPush, pullSince } from '../db/repos/sync.js';
+import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, setDraft, countByStatus, recent, deletePending } from '../db/repos/queue.js';
+import { applyPush, pullSince, getSyncStore, serverWrite } from '../db/repos/sync.js';
+import { addFriend, listFriends } from '../db/repos/friends.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
-import { kickDraft, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
+import { kickDraft, draftVisitByType, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
 import { kickDispatch, bridgeStatus, requestDiscover } from './ws.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -162,6 +163,48 @@ export function buildApp() {
     if (!['reply', 'visitback'].includes(feature)) return res.status(400).json({ error: 'bad-feature' });
     const deleted = deletePending(feature);
     res.json({ ok: true, deleted });
+  });
+
+  // 답방 대상 영구 제외 — 확장 visitback_store_v1[blogId].excludedAt로 write-back(→다음 발견에서도 제외).
+  // queue_item은 skipped 처리해 승인 목록에서 즉시 제거. 확장은 syncTick(~1분)에 pull 반영.
+  app.post('/api/item/:id/exclude', (req, res) => {
+    const row = getById(req.params.id);
+    if (!row) return res.status(404).json({ error: 'not-found' });
+    if (row.feature === 'visitback' && row.blog_id) {
+      const store = getSyncStore('visitback_store_v1') || {};
+      const prev = store[row.blog_id] || { blogId: row.blog_id, userName: row.user_name || row.blog_id };
+      store[row.blog_id] = { ...prev, excludedAt: Date.now() };
+      serverWrite('visitback_store_v1', store);
+    }
+    setStatus(req.params.id, 'skipped', { lastReason: '제외(영구)' });
+    res.json({ ok: true });
+  });
+
+  // 초안 재생성 — type: 'custom'(글 읽고 공감) | 'generic'(일반 인사). visitback/friendfeed.
+  app.post('/api/item/:id/redraft', async (req, res) => {
+    const row = getById(req.params.id);
+    if (!row) return res.status(404).json({ error: 'not-found' });
+    if (!['visitback', 'friendfeed'].includes(row.feature)) return res.status(400).json({ error: 'bad-feature' });
+    const type = req.body?.type === 'generic' ? 'generic' : 'custom';
+    try {
+      const out = (await draftVisitByType(row, type) || '').trim();
+      if (!out) return res.status(502).json({ error: 'empty-draft' });
+      setDraft(row.id, out, type);
+      res.json({ ok: true, draft: out, type });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // 지인 등록 — friends 테이블 + 확장 friends_v1 write-back(→확장 지인목록에도 반영).
+  app.post('/api/item/:id/friend', (req, res) => {
+    const row = getById(req.params.id);
+    if (!row) return res.status(404).json({ error: 'not-found' });
+    if (!row.blog_id) return res.status(400).json({ error: 'no-blog-id' });
+    addFriend(row.blog_id, row.user_name || '', '');
+    const friends = listFriends().map((f) => ({ blogId: f.blog_id, nickname: f.nickname || '', memo: f.memo || '' }));
+    serverWrite('friends_v1', friends);
+    res.json({ ok: true });
   });
 
   // ── 동기화 (확장 ↔ 서버) ──────────────────────────────
