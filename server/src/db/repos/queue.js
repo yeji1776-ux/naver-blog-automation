@@ -137,3 +137,13 @@ export function countByStatus() {
   const rows = getDb().prepare('SELECT status, COUNT(*) n FROM queue_item GROUP BY status').all();
   return Object.fromEntries(rows.map(r => [r.status, r.n]));
 }
+
+// 수집 초기화 — 해당 feature의 "미완료" 큐만 삭제(초안·new·승인대기 등).
+// 이미 등록완료(done)·전송중(submitting)은 보존(기록/진행중 보호). 삭제 건수 반환.
+// 주의: 확장 store는 그대로라, 다음 발견(찾기) 때 미답방/미답글 대상은 다시 수집된다.
+export function deletePending(feature) {
+  const info = getDb().prepare(
+    `DELETE FROM queue_item WHERE feature = ? AND status NOT IN ('done','submitting')`
+  ).run(feature);
+  return info.changes;
+}

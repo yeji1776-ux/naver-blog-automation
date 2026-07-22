@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
-import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, countByStatus, recent } from '../db/repos/queue.js';
+import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, countByStatus, recent, deletePending } from '../db/repos/queue.js';
 import { applyPush, pullSince } from '../db/repos/sync.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
 import { kickDraft, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
@@ -153,6 +153,15 @@ export function buildApp() {
     let skipped = 0;
     for (const id of ids) if (getById(id)) { setStatus(id, 'skipped', { lastReason: '일괄 건너뜀' }); skipped++; }
     res.json({ ok: true, skipped });
+  });
+
+  // 웹앱 → feature별 수집 초기화(미완료 큐 비우기). body: { feature: 'reply'|'visitback' }
+  // done/submitting은 보존. 확장 store는 안 건드리므로 다음 '찾기' 때 다시 수집될 수 있음.
+  app.post('/api/queue/reset', (req, res) => {
+    const feature = req.body?.feature;
+    if (!['reply', 'visitback'].includes(feature)) return res.status(400).json({ error: 'bad-feature' });
+    const deleted = deletePending(feature);
+    res.json({ ok: true, deleted });
   });
 
   // ── 동기화 (확장 ↔ 서버) ──────────────────────────────

@@ -295,5 +295,25 @@ discEl?.addEventListener('click', async (e) => {
   }
 });
 
+// ── 수집 초기화(비우기) — feature별 미완료 큐 삭제 ──────
+const resetEl = document.querySelector('.reset');
+resetEl?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.reset-btn');
+  if (!btn || btn.disabled) return;
+  const feature = btn.dataset.feature;
+  const label = feMeta(feature).label;
+  if (!confirm(`${label} 수집 목록을 비울까요?\n초안·승인대기 항목이 지워져요. (이미 등록완료된 건 유지)\n다음에 "찾기"를 누르면 다시 수집됩니다.`)) return;
+  btn.disabled = true;
+  try {
+    const r = await jpost('/api/queue/reset', { feature });
+    toast(`${label} ${r.deleted}건 비웠어요`);
+    await refresh();
+  } catch (err) {
+    toast(`실패: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 refresh();
 setInterval(refresh, 8000);
