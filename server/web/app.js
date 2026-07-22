@@ -91,18 +91,31 @@ function card(item) {
       b.className = 'btn-mini' + (cls ? ' ' + cls : '');
       b.textContent = label; b.onclick = on; return b;
     };
+    // 내 글 댓글 맥락(정확도용) — 이 사람이 내 어떤 글에 언제 댓글 달았는지 펼쳐보기.
+    const ctx = document.createElement('div'); ctx.className = 'ctx'; ctx.hidden = true;
+    let ctxLoaded = false;
+    const ctxBtn = mk('내 글 댓글 ▾', '', async () => {
+      ctx.hidden = !ctx.hidden;
+      ctxBtn.textContent = ctx.hidden ? '내 글 댓글 ▾' : '내 글 댓글 ▲';
+      if (!ctx.hidden && !ctxLoaded) {
+        ctx.textContent = '불러오는 중…';
+        try { renderCtx(ctx, await api(`/api/item/${encodeURIComponent(item.id)}/context`)); ctxLoaded = true; }
+        catch (e) { ctx.textContent = `불러오기 실패: ${e.message}`; }
+      }
+    });
     row2.append(
       mk('맞춤 다시', '', () => redraft(el, item, ta, 'custom')),
       mk('일반 인사', '', () => redraft(el, item, ta, 'generic')),
       mk('다른 글', '', () => retarget(el, item)),
       mk('복사', '', async () => { try { await navigator.clipboard.writeText(ta.value); toast('복사됨'); } catch { toast('복사 실패'); } }),
       mk('+지인', '', () => quietPost(`/api/item/${encodeURIComponent(item.id)}/friend`, {}, '지인 등록됨')),
+      ctxBtn,
       mk('제외', 'btn-exclude', () => {
         if (confirm(`${item.userName || item.blogId || '이 사람'} — 앞으로 답방 대상에서 제외할까요?\n(확장 발견에서도 제외됩니다)`))
           act(el, `/api/item/${encodeURIComponent(item.id)}/exclude`, {}, '제외됨');
       }),
     );
-    el.append(row2);
+    el.append(row2, ctx);
   }
 
   return el;
@@ -150,6 +163,34 @@ async function retarget(el, item) {
   } catch (e) {
     el.classList.remove('busy');
     toast(String(e.message).includes('409') ? '다른 글이 없어요' : `실패: ${e.message}`);
+  }
+}
+
+// 날짜 포맷 (YYYY-MM-DD HH:MM).
+function fmtDate(ts) {
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// 답방 맥락 렌더 — 이 사람이 내 어떤 글에 언제 댓글 달았는지(최근순).
+function renderCtx(el, data) {
+  el.innerHTML = '';
+  const posts = data?.posts || [];
+  if (!posts.length) { el.textContent = '이 사람이 단 내 글 댓글 기록이 없어요.'; return; }
+  const h = document.createElement('div'); h.className = 'ctx-h';
+  h.textContent = `내 글에 남긴 댓글 ${posts.length}건 (최근순)`;
+  el.appendChild(h);
+  for (const p of posts) {
+    const r = document.createElement('div'); r.className = 'ctx-row';
+    const when = document.createElement('span'); when.className = 'ctx-when';
+    when.textContent = p.commentAt ? fmtDate(p.commentAt) : '시각 미상';
+    const t = document.createElement(p.url ? 'a' : 'span'); t.className = 'ctx-title';
+    if (p.url) { t.href = p.url; t.target = '_blank'; t.rel = 'noopener'; }
+    t.textContent = p.title || '(제목 없음)';
+    r.append(when, t);
+    el.appendChild(r);
   }
 }
 

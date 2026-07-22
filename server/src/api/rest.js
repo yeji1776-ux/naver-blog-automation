@@ -254,6 +254,24 @@ export function buildApp() {
     }
   });
 
+  // 답방 맥락(정확도 판단용) — 이 사람이 '내 어떤 글에 언제' 댓글을 달았는지.
+  // visitback_store_v1[blogId]의 fromPosts/fromPostTitles/commentAtByPost + reply_store 링크.
+  app.get('/api/item/:id/context', (req, res) => {
+    const row = getById(req.params.id);
+    if (!row) return res.status(404).json({ error: 'not-found' });
+    if (row.feature !== 'visitback' || !row.blog_id) return res.json({ posts: [] });
+    const e = (getSyncStore('visitback_store_v1') || {})[row.blog_id] || {};
+    const reply = getSyncStore('reply_store_v1') || {};
+    const titles = e.fromPostTitles || {};
+    const ats = e.commentAtByPost || {};
+    const logNos = (e.fromPosts && e.fromPosts.length) ? e.fromPosts : Object.keys(titles);
+    const posts = logNos.map((ln) => {
+      const link = String(reply[ln]?.post?.link || '').replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '').trim();
+      return { logNo: String(ln), title: titles[ln] || reply[ln]?.post?.title || '(제목 없음)', commentAt: ats[ln] || null, url: link || null };
+    }).sort((a, b) => (b.commentAt || 0) - (a.commentAt || 0));
+    res.json({ posts, lastCommentAt: e.lastCommentAt || null, userName: e.userName || row.user_name || row.blog_id });
+  });
+
   // ── 동기화 (확장 ↔ 서버) ──────────────────────────────
   // 확장 → 서버 push. body: { records: [{ store, value, updatedAt }] }
   app.post('/api/sync/push', (req, res) => {

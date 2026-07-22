@@ -25,7 +25,7 @@ loadDotEnv();
 
 // 서비스 버전 — iMac 서버/기능 변경 시 여기서 올린다. 웹앱·/api/status에 표기돼
 // 어떤 버전이 도는지(업그레이드 헷갈림 방지) 확인 가능.
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.6.0';
 
 export const config = {
   root: ROOT,
