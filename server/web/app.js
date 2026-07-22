@@ -94,6 +94,7 @@ function card(item) {
     row2.append(
       mk('맞춤 다시', '', () => redraft(el, item, ta, 'custom')),
       mk('일반 인사', '', () => redraft(el, item, ta, 'generic')),
+      mk('다른 글', '', () => retarget(el, item)),
       mk('복사', '', async () => { try { await navigator.clipboard.writeText(ta.value); toast('복사됨'); } catch { toast('복사 실패'); } }),
       mk('+지인', '', () => quietPost(`/api/item/${encodeURIComponent(item.id)}/friend`, {}, '지인 등록됨')),
       mk('제외', 'btn-exclude', () => {
@@ -135,6 +136,21 @@ async function redraft(el, item, ta, type) {
     toast(type === 'generic' ? '일반 인사로 다시 생성' : '맞춤형으로 다시 생성');
   } catch (e) { toast(`실패: ${e.message}`); }
   finally { el.classList.remove('busy'); }
+}
+
+// 다른 글 찾기 — 상대의 다른 최근글로 리타겟(서버가 새 대상 초안까지 생성). 카드 교체.
+async function retarget(el, item) {
+  el.classList.add('busy');
+  try {
+    const r = await jpost(`/api/item/${encodeURIComponent(item.id)}/retarget`, {});
+    toast(`다른 글로 옮김${r.drafted ? ' — 새 초안 생성됨' : ''}`);
+    el.remove();
+    finishRemoval();
+    refresh();
+  } catch (e) {
+    el.classList.remove('busy');
+    toast(String(e.message).includes('409') ? '다른 글이 없어요' : `실패: ${e.message}`);
+  }
 }
 
 function finishRemoval() {

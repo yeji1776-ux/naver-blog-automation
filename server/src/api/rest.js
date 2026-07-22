@@ -4,9 +4,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
-import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, setDraft, countByStatus, recent, deletePending } from '../db/repos/queue.js';
+import { forApprovalCapped, countByFeatureStatus, getById, approve, setStatus, setDraft, upsertNew, countByStatus, recent, deletePending } from '../db/repos/queue.js';
 import { applyPush, pullSince, getSyncStore, serverWrite } from '../db/repos/sync.js';
 import { addFriend, listFriends } from '../db/repos/friends.js';
+import { fetchRecentPosts } from '../lib/naver-scrape.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
 import { kickDraft, draftVisitByType, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
 import { kickDispatch, bridgeStatus, requestDiscover, requestDiscoverStop } from './ws.js';
@@ -218,6 +219,39 @@ export function buildApp() {
     const friends = listFriends().map((f) => ({ blogId: f.blog_id, nickname: f.nickname || '', memo: f.memo || '' }));
     serverWrite('friends_v1', friends);
     res.json({ ok: true });
+  });
+
+  // 다른 글 찾기 — 답방 대상의 '최신글' 대신 다른 최근글로 순환(상대 RSS 최근 10개에서 다음 글).
+  // 새 글로 queue_item 생성 + 재초안, 기존 항목은 skipped. 확장 store latestPost도 write-back.
+  app.post('/api/item/:id/retarget', async (req, res) => {
+    const row = getById(req.params.id);
+    if (!row) return res.status(404).json({ error: 'not-found' });
+    if (row.feature !== 'visitback' || !row.blog_id) return res.status(400).json({ error: 'bad-feature' });
+    try {
+      const posts = (await fetchRecentPosts(row.blog_id, 10)).filter((p) => p.logNo);
+      if (posts.length < 2) return res.status(409).json({ error: 'no-other-post' });
+      const curIdx = posts.findIndex((p) => String(p.logNo) === String(row.log_no));
+      const next = posts[(curIdx + 1 + posts.length) % posts.length]; // 못 찾으면(-1) 최신글(0)로
+      if (String(next.logNo) === String(row.log_no)) return res.status(409).json({ error: 'no-other-post' });
+      const link = String(next.link || '').replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '').trim();
+      const newId = `visit:${row.blog_id}:${next.logNo}`;
+      upsertNew({
+        id: newId, feature: 'visitback', blogId: row.blog_id, logNo: String(next.logNo),
+        targetUrl: link, userName: row.user_name, title: next.title || '', source: { link },
+      });
+      if (newId !== row.id) setStatus(row.id, 'skipped', { lastReason: '다른 글로 이동' });
+      // 확장 store latestPost 갱신(이전 초안 폐기) — write-back.
+      const store = getSyncStore('visitback_store_v1') || {};
+      const prev = store[row.blog_id] || { blogId: row.blog_id, userName: row.user_name || row.blog_id };
+      store[row.blog_id] = { ...prev, latestPost: { logNo: String(next.logNo), title: next.title || '', link }, draft: '', edited: '', draftForLogNo: null };
+      serverWrite('visitback_store_v1', store);
+      // 새 대상 초안 생성.
+      const out = (await draftVisitByType(getById(newId), 'custom') || '').trim();
+      if (out) setDraft(newId, out, 'custom');
+      res.json({ ok: true, newId, logNo: String(next.logNo), title: next.title || '', drafted: !!out });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
   });
 
   // ── 동기화 (확장 ↔ 서버) ──────────────────────────────
