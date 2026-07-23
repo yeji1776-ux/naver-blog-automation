@@ -61,7 +61,9 @@ const DRAFTERS = {
 
 export async function runDraftWorker({ limit = 50, feature = null } = {}) {
   requireGemini();
-  const rows = needingDraft(limit, feature).filter((r) => DRAFTERS[r.feature]);
+  let rows = needingDraft(limit, feature).filter((r) => DRAFTERS[r.feature]);
+  // 자동(feature 미지정) 초안화에선 답글 제외 — 토큰 절약. 답글은 명시 요청(feature:'reply') 때만.
+  if (feature === null && !config.autoDraftReply) rows = rows.filter((r) => r.feature !== 'reply');
   let drafted = 0, failed = 0;
   for (const row of rows) {
     try {
@@ -83,7 +85,9 @@ export async function runDraftWorker({ limit = 50, feature = null } = {}) {
 export const DRAFT_CAP_PER_FEATURE = 100;
 
 // 상한 적용 대상(현재 활성 feature). null(전체) 요청 시 이 순서로 소진(답방 우선).
-const ACTIVE_FEATURES = ['visitback', 'reply'];
+// 답글은 기본적으로 자동 초안화에서 제외(토큰 절약) — config.autoDraftReply=true면 포함.
+// (웹앱 '새 답글 찾기'는 kickDraft('reply')로 명시 요청하므로 이 목록과 무관하게 항상 동작.)
+const ACTIVE_FEATURES = config.autoDraftReply ? ['visitback', 'reply'] : ['visitback'];
 
 // 한 feature의 'new'를 상한까지만 초안화(50개씩 배치). drafted가 이미 상한이면 아무것도 안 함.
 async function drainFeature(feature) {

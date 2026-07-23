@@ -411,15 +411,83 @@ function initDiscoverOpts() {
 }
 initDiscoverOpts();
 
+// ── 확인 모달 ───────────────────────────────────────────
+const modalEl = document.getElementById('confirm');
+const modalTitle = modalEl.querySelector('.modal-title');
+const modalBody = modalEl.querySelector('.modal-body');
+const modalOk = modalEl.querySelector('.modal-ok');
+const modalCancel = modalEl.querySelector('.modal-cancel');
+
+// 모달을 열고 사용자의 확인(true)/취소(false)를 Promise로 반환.
+function openConfirm({ title, bodyHTML, okEnabled = true }) {
+  modalTitle.textContent = title;
+  modalBody.innerHTML = bodyHTML;
+  modalOk.disabled = !okEnabled;
+  modalEl.hidden = false;
+  return new Promise((resolve) => {
+    const onKey = (ev) => { if (ev.key === 'Escape') finish(false); };
+    const finish = (v) => {
+      modalEl.hidden = true;
+      modalOk.onclick = modalCancel.onclick = modalEl.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      resolve(v);
+    };
+    modalOk.onclick = () => finish(true);
+    modalCancel.onclick = () => finish(false);
+    modalEl.onclick = (ev) => { if (ev.target === modalEl) finish(false); }; // 배경 클릭 = 취소
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+// 발견 대상 수 미리보기 → 모달 본문 HTML.
+function renderPreview(feature, opts, data) {
+  const c = data?.counts || {};
+  const syncedNote = data?.synced ? '마지막 동기화 기준' : '아직 동기화 전 — 실제와 다를 수 있어요';
+  if (feature === 'visitback') {
+    const v = c.visitback || {};
+    const modeLabel = opts.mode === 'replied' ? '답글 단 사람만' : '전 댓글자';
+    const notes = [`대상: ${modeLabel}`];
+    if (v.total > v.commenters) notes.unshift(`전체 ${v.total}명 중 최근 ${v.commenters}명(상한 40)`);
+    if (opts.commentCutoff) notes.push('컷오프: 지정 시각 이후 댓글자만');
+    if (opts.scanN) notes.push(`내 글 최근 ${opts.scanN}개 새로 스캔 → 대상 더 늘 수 있음`);
+    notes.push(syncedNote);
+    return `<p class="modal-count">답방 대상 <b>${v.commenters ?? 0}명</b></p>`
+         + `<p class="modal-note">${notes.join(' · ')}</p>`;
+  }
+  const r = c.reply || {};
+  const notes = ['내 최근 글을 다시 스캔해 새 댓글에 답글 초안을 만들어요', syncedNote];
+  return `<p class="modal-count">답글 필요 <b>${r.pending ?? 0}개</b></p>`
+       + `<p class="modal-note">${notes.join(' · ')}</p>`;
+}
+
 discEl?.addEventListener('click', async (e) => {
   const btn = e.target.closest('.disc-btn');
   if (!btn || btn.disabled) return;
   const feature = btn.dataset.feature;
   const opts = discoverOpts();
+  const featKo = FEAT_KO[feature] || '댓글';
+
+  // 1) 확인 모달 — 대상 수를 불러와 보여준 뒤 시작 여부 확인.
+  const confirmed = openConfirm({
+    title: `${featKo} 찾기`,
+    bodyHTML: '<p class="modal-loading">대상 확인 중…</p>',
+    okEnabled: false,
+  });
+  jpost('/api/discover/preview', { feature, ...opts })
+    .then((data) => { if (!modalEl.hidden) { modalBody.innerHTML = renderPreview(feature, opts, data); modalOk.disabled = false; } })
+    .catch((err) => {
+      if (modalEl.hidden) return;
+      const msg = String(err.message).includes('503') ? '하레봇 크롬(확장) 연결 안 됨' : '대상 수를 못 불러왔어요';
+      modalBody.innerHTML = `<p class="modal-note">${msg}. 그래도 시작할까요?</p>`;
+      modalOk.disabled = false;
+    });
+  if (!(await confirmed)) return;
+
+  // 2) 실제 발견 시작.
   for (const b of document.querySelectorAll('.disc-btn')) b.disabled = true; // 즉시 비활성(중복요청 방지)
   try {
     await jpost('/api/discover', { feature, ...opts });
-    toast(`${FEAT_KO[feature] || '댓글'} 찾는 중… 잠시 후 새 초안이 올라와요`);
+    toast(`${featKo} 찾는 중… 잠시 후 새 초안이 올라와요`);
   } catch (err) {
     toast(String(err.message).includes('503') ? '하레봇 크롬(확장) 연결 안 됨' : `요청 실패: ${err.message}`);
   } finally {

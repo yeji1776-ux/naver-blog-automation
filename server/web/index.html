@@ -31,6 +31,9 @@
         </select>
       </label>
     </div>
+    <div class="disc-hint">
+      <b>전 댓글자</b> — 내 글에 댓글 남긴 모든 이웃 · <b>답글 단 사람만</b> — 내가 답글(대댓글)을 직접 단 이웃만 (답방 대상)
+    </div>
     <div class="disc-opts">
       <label>이후 댓글만 <input id="disc-cutoff" type="datetime-local" /></label>
       <button id="disc-cutoff-reset" class="btn-mini" type="button">리셋</button>
@@ -50,6 +53,16 @@
     <button id="skipSel" class="btn-skip">선택 건너뛰기</button>
     <button id="approveSel" class="btn-approve">선택 승인 (0)</button>
   </footer>
+  <div id="confirm" class="modal" hidden>
+    <div class="modal-card">
+      <h3 class="modal-title"></h3>
+      <div class="modal-body"></div>
+      <div class="modal-actions">
+        <button class="btn-skip modal-cancel" type="button">취소</button>
+        <button class="btn-approve modal-ok" type="button">시작</button>
+      </div>
+    </div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

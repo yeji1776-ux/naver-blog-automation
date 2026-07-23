@@ -23,13 +23,19 @@ function blogIdFromUrl(url) {
   return url.match(/[?&]blogId=([^&#]+)/)?.[1] || '';
 }
 
-function parseRegTime(t) {
-  if (t == null) return null;
-  if (typeof t === 'number') return t;
-  const n = Number(t);
-  if (!isNaN(n) && String(t).length >= 10) return n > 1e12 ? n : n * 1000;
-  const d = Date.parse(String(t).replace(' ', 'T'));
-  return isNaN(d) ? null : d;
+// cbox 댓글 시각 → ms. 네이버가 형식을 섞어 준다:
+//  ISO "2026-07-01T14:32:01+0900" · epoch(초/ms) · 점표기 "2026.07.01. 22:00" · "2026-07-01 22:00"
+// 점표기를 못 읽으면 컷오프('이후 댓글만')에서 해당 댓글자가 lastCommentAt=null로 탈락하므로
+// UI 탭(visitback.js:parseRegTime)과 동일하게 폴백까지 처리한다.
+function parseRegTime(s) {
+  if (s == null || s === '') return null;
+  const str = String(s).trim();
+  if (/^\d+$/.test(str)) { const n = Number(str); return n < 1e12 ? n * 1000 : n; }
+  const t = Date.parse(str);
+  if (!Number.isNaN(t)) return t;
+  const m = str.match(/(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})[.\s]*(?:(\d{1,2}):(\d{2}))?/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
+  return null;
 }
 
 function stripCdata(s) {

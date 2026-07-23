@@ -11,6 +11,7 @@ import { fetchRecentPosts } from '../lib/naver-scrape.js';
 import { kvSet, kvGet } from '../db/repos/kv.js';
 import { kickDraft, draftVisitByType, DRAFT_CAP_PER_FEATURE } from '../workers/draft-worker.js';
 import { kickDispatch, bridgeStatus, requestDiscover, requestDiscoverStop } from './ws.js';
+import { discoverPreview } from '../lib/discover-preview.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(config.root, 'web');
@@ -110,6 +111,22 @@ export function buildApp() {
     const r = requestDiscover(feature, opts); // 새 발견도 요청(완료 시 또 초안화).
     if (!r.ok) return res.status(r.reason === 'ext-disconnected' ? 503 : 500).json(r);
     res.json(r);
+  });
+
+  // 웹앱 확인 모달용 — 발견 '대상 수' 미리보기(확장 왕복 없이 서버 미러 reply_store에서 계산).
+  // body: { feature, mode, commentCutoff }. 마지막 동기화 기준 추정치(실제는 스캔으로 더 늘 수 있음).
+  app.post('/api/discover/preview', (req, res) => {
+    const feature = ['reply', 'visitback', 'all'].includes(req.body?.feature) ? req.body.feature : 'all';
+    const opts = {
+      mode: ['all', 'replied'].includes(req.body?.mode) ? req.body.mode : 'all',
+      scanN: Number(req.body?.scanN) || undefined,
+      commentCutoff: Number(req.body?.commentCutoff) || undefined,
+    };
+    try {
+      res.json({ ok: true, feature, ...discoverPreview(feature, opts) });
+    } catch (e) {
+      res.status(500).json({ ok: false, reason: e.message });
+    }
   });
 
   // 웹앱 → 진행 중 발견 멈춤. 확장 루프가 진행 중 항목 하나 끝낸 뒤 중단(부분 결과 저장).

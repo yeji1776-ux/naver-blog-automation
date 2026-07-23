@@ -25,7 +25,7 @@ loadDotEnv();
 
 // 서비스 버전 — iMac 서버/기능 변경 시 여기서 올린다. 웹앱·/api/status에 표기돼
 // 어떤 버전이 도는지(업그레이드 헷갈림 방지) 확인 가능.
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.7.0';
 
 export const config = {
   root: ROOT,
@@ -35,6 +35,11 @@ export const config = {
   // Gemini (초안 생성). draft 단계에서만 필요.
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',
+
+  // 자동 초안화에서 '내 글 답글'을 포함할지. 기본 false — 답방만 자동 생성(토큰 절약).
+  // 답글은 웹앱 '새 답글 찾기'를 눌러 명시 요청할 때만 초안 생성한다.
+  // 다시 자동 생성하려면 AUTO_DRAFT_REPLY=1.
+  autoDraftReply: ['1', 'true', 'yes'].includes(String(process.env.AUTO_DRAFT_REPLY || '').toLowerCase()),
 
   // 하레 블로그(스타일/본인 식별용). 현 Phase1에선 필수 아님.
   myBlogId: process.env.MY_BLOG_ID || '',
