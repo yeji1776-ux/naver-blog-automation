@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "하레 블로그 도우미",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "네이버 블로그 초안 작성 · 답글 · 답방 · 이웃 새글 댓글 자동화 (Gemini 기반, 수동 등록)",
   "action": {
     "default_title": "하레 블로그 도우미 (사이드 패널 열기)"

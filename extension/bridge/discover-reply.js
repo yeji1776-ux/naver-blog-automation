@@ -44,41 +44,51 @@ function mergeScrapedComments(existing, scraped) {
   });
 }
 
-// 한 글 스크랩 상한(ms) — cbox 페이지가 많은 인기글이 스크랩을 무한정 붙들어
-// 발견 전체(running 플래그)를 막지 않도록. 초과 시 null 반환 → 호출측이 기존 댓글 보존.
-const SCRAPE_BUDGET_MS = 40000;
+// ⚠️ cbox 댓글 위젯은 탭이 "화면에 보여야" 로드된다(IntersectionObserver). 배경(active:false)
+//    탭에선 영영 안 떠서 스크랩이 빈 결과로 끝난다 — 최근글 댓글이 0개로 저장돼 컷오프('이후 댓글만')가
+//    겉돌던 근본원인. 그래서 UI 탭(visitback.js)과 동일하게 작은 "포커스된 팝업 창" 하나를 띄우고,
+//    그 안의 탭 하나를 글마다 이동시키며 스크랩한다(메인 창은 안 건드리고, 끝나면 팝업만 닫음).
+function openScrapeWindow(firstUrl) {
+  return new Promise((resolve) => chrome.windows.create(
+    { url: firstUrl, focused: true, type: 'popup', width: 480, height: 680 },
+    (w) => resolve(w),
+  ));
+}
 
-// 백그라운드 탭으로 PostView 로드 → cbox 스크래퍼 주입 → 댓글 수집 → 탭 닫기.
-// 반환: 댓글 배열(성공, 0건이면 []) | null(실패·타임아웃 → 기존 보존 신호)
-async function scrapeCommentsViaTab(myBlogId, logNo) {
+function waitTabComplete(tabId, matchLogNo) {
+  return new Promise((resolve) => {
+    const fn = (id, info, tab) => {
+      if (id !== tabId) return;
+      const urlOk = !matchLogNo || (tab?.url || '').includes(`logNo=${matchLogNo}`);
+      if (info.status === 'complete' && urlOk) { chrome.tabs.onUpdated.removeListener(fn); resolve(); }
+    };
+    chrome.tabs.onUpdated.addListener(fn);
+    setTimeout(() => { chrome.tabs.onUpdated.removeListener(fn); resolve(); }, 15000);
+  });
+}
+
+// 팝업 창의 탭을 해당 글로 이동 → cbox 렌더 대기 → 스크래퍼 주입(창 재사용).
+// cbox는 보이게 된 뒤에도 렌더에 시간이 걸려 ok가 날 때까지 몇 번 재시도한다.
+// 반환: 댓글 배열(성공, 0건이면 []) | null(cbox 끝내 못 뜸/오류 → 기존 댓글 보존 신호)
+async function scrapeCommentsInWindowTab(tabId, myBlogId, logNo) {
   const url = postViewUrl(myBlogId, logNo);
-  let tab = null;
   try {
-    tab = await new Promise((r) => chrome.tabs.create({ url, active: false }, r));
-    await new Promise((resolve) => {
-      const fn = (id, info) => {
-        if (id === tab.id && info.status === 'complete') { chrome.tabs.onUpdated.removeListener(fn); resolve(); }
-      };
-      chrome.tabs.onUpdated.addListener(fn);
-      setTimeout(() => { chrome.tabs.onUpdated.removeListener(fn); resolve(); }, 15000);
-    });
-    await new Promise((r) => setTimeout(r, 800));
-    // executeScript에 상한 경쟁 — 초과하면 reject → catch로. (finally의 tab 제거가 주입 스크립트도 중단)
-    const results = await Promise.race([
-      chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: true },
+    await new Promise((r) => chrome.tabs.update(tabId, { url }, () => r()));
+    await waitTabComplete(tabId, logNo);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 900 : 700));
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
         func: scrapeCommentsPageScript,
         args: [myBlogId],
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error(`scrape-timeout(${SCRAPE_BUDGET_MS}ms)`)), SCRAPE_BUDGET_MS)),
-    ]);
-    const ok = results.find((r) => r.result?.ok);
-    return ok?.result?.comments || [];
+      });
+      const ok = results.find((r) => r.result?.ok);
+      if (ok) return ok.result.comments || [];
+    }
+    return null; // cbox 미로드 — 기존 댓글 덮어쓰지 않도록 null.
   } catch (e) {
     log('scrape 실패', logNo, e.message);
-    return null; // 실패·타임아웃 — 기존 댓글 덮어쓰지 않도록 null.
-  } finally {
-    if (tab?.id) { try { await chrome.tabs.remove(tab.id); } catch (_) {} }
+    return null;
   }
 }
 
@@ -96,25 +106,39 @@ export async function discoverReply({ recentN } = {}) {
     const posts = await fetchRecentPosts(myBlogId, rn);
     const store = await getReplyStore();
     let scrapedComments = 0;
-    for (const p of posts) {
-      if (isDiscoverStopRequested()) { log('멈춤 요청 — 발견 중단(부분 저장)'); break; }
-      if (!p.logNo) continue;
-      const [info, comments] = await Promise.all([
-        fetchPostInfo(myBlogId, p.logNo).catch(() => null),
-        scrapeCommentsViaTab(myBlogId, p.logNo),
-      ]);
-      const prev = store[p.logNo];
-      // 스크랩 실패·타임아웃(null)이면 기존 댓글 보존(덮어쓰지 않음).
-      const merged = comments === null
-        ? (prev?.comments || [])
-        : mergeScrapedComments(prev?.comments, comments);
-      scrapedComments += (comments?.length || 0);
-      store[p.logNo] = {
-        post: { title: p.title, link: p.link, logNo: p.logNo },
-        summary: `${p.title}\n\n${summarizeBody(info?.body || '')}`,
-        fetchedAt: Date.now(),
-        comments: merged,
-      };
+
+    // cbox 로드용 포커스 팝업 창 하나 — 탭을 재사용해 글마다 이동하며 스크랩(끝나면 닫음).
+    const firstUrl = `https://blog.naver.com/PostView.naver?blogId=${encodeURIComponent(myBlogId)}`;
+    const win = await openScrapeWindow(firstUrl);
+    const scrapeTabId = win?.tabs?.[0]?.id;
+    if (!scrapeTabId) {
+      log('스크랩 팝업 창 열기 실패 — 건너뜀');
+      if (win?.id != null) { try { await chrome.windows.remove(win.id); } catch (_) {} }
+      return;
+    }
+    try {
+      for (const p of posts) {
+        if (isDiscoverStopRequested()) { log('멈춤 요청 — 발견 중단(부분 저장)'); break; }
+        if (!p.logNo) continue;
+        const [info, comments] = await Promise.all([
+          fetchPostInfo(myBlogId, p.logNo).catch(() => null),
+          scrapeCommentsInWindowTab(scrapeTabId, myBlogId, p.logNo),
+        ]);
+        const prev = store[p.logNo];
+        // 스크랩 실패(null)면 기존 댓글 보존(덮어쓰지 않음).
+        const merged = comments === null
+          ? (prev?.comments || [])
+          : mergeScrapedComments(prev?.comments, comments);
+        scrapedComments += (comments?.length || 0);
+        store[p.logNo] = {
+          post: { title: p.title, link: p.link, logNo: p.logNo },
+          summary: `${p.title}\n\n${summarizeBody(info?.body || '')}`,
+          fetchedAt: Date.now(),
+          comments: merged,
+        };
+      }
+    } finally {
+      if (win?.id != null) { try { await chrome.windows.remove(win.id); } catch (_) {} }
     }
     await setReplyStore(store); // → onChanged → 동기화 → 서버 투영
     const stopped = isDiscoverStopRequested();

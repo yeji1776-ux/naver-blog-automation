@@ -24,8 +24,7 @@ export const SYNC_HTTP_URL = 'http://127.0.0.1:8788';
 // SW keepalive 주기(ms). MV3 SW는 ~30s 유휴 시 종료되므로 그보다 짧게.
 export const KEEPALIVE_INTERVAL_MS = 20000;
 
-// 자동 발견(댓글 스크랩) 주기(분). 탭을 여닫으므로 너무 잦지 않게.
-export const DISCOVER_INTERVAL_MIN = 30;
+// (발견 주기 알람은 제거됨 — 발견은 웹앱 '찾기' on-demand로만 실행. background.js 참고.)
 
 export async function isBridgeEnabled() {
   try {
