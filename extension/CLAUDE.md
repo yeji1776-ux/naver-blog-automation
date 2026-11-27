@@ -168,3 +168,13 @@ AI 브리핑·검색 발췌가 물어가는 곳이자 독자가 뒤로가기를 
 - 스타일 학습 글은 맨 아래(자주 안 씀).
 - 큰 창(≥900px)에서 입력 칸과 1·2차 칸 사이 바(`#col-resizer`)를 끌면 입력 칸 너비(`--input-w`, 최소 280px·출력 칸 최소 360px)가 바뀌고 `draft_input_width_v1`에 기억. 더블클릭하면 기본 360px. 1차·2차 사이 바(`#pane-resizer`)는 그대로.
 - 뺀 것: 키워드 분석(상위 글 역추출), 말로 적기(음성 메모), 참고 블로그 사실 추출, 참고 자료 칸. 참고 자료 칸은 가게 정보 칸으로 합쳤고 옛 초안의 refs는 불러올 때 가게 정보로 옮긴다.
+
+## 글 유형 추가하는 법 (lib/prompts.js)
+
+유형별로 갈리는 부분은 `KIND_PROFILES`(그리고 `kindProfile(kind)`) 한 곳에 모여 있다. 새 유형은:
+1. `build○○System(mode)` 시스템 프롬프트 + `OPEN_TYPES_○○`·`CLOSING_ANGLES_○○` 진입·마무리 각도
+2. `KIND_PROFILES`에 항목 하나(제목 규칙·말투 안내·수기 라벨·제목 줄 지시·2차 교정 3종·메뉴 라벨 등 — 항목 설명은 표 위 주석)
+3. 초안 탭: `KIND_GROUPS`(유형 버튼)·숨긴 select option·`parseContentKind`, 체크리스트가 있으면 `CHECK_KINDS`
+4. 분석 판정이 필요하면 `○○AnalysisBlock`·`○○KeepBlock` + draftcheck 감지
+프롬프트 구조를 바꿀 땐 바꾸기 전후 1·2차 프롬프트를 유형×세부 종류별로 뽑아 비교한다(동작 보존 리팩터는 출력이 글자까지 같아야 한다).
+
