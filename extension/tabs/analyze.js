@@ -1,9 +1,11 @@
-import { getSettings, listRankKeywords, addRankKeyword, setRankKeywordPost, removeRankKeyword, clearRankKeywords, pushRankSnapshot, syncRankPostTitles, getExposureSnaps, pushExposureSnap, getVisitorHist, mergeVisitorCounts } from '../lib/settings.js';
+import { getSettings, listStyleSamples, listRankKeywords, addRankKeyword, setRankKeywordPost, removeRankKeyword, clearRankKeywords, pushRankSnapshot, syncRankPostTitles, getExposureSnaps, pushExposureSnap, getVisitorHist, mergeVisitorCounts, listDraftInputs } from '../lib/settings.js';
 import { confirmDialog } from '../lib/ui-dialog.js';
 import { generate } from '../lib/gemini.js';
-import { buildKeywordExtraction, buildCompetitorCompare, buildCompetitiveRewrite, buildAltKeywordsBatch } from '../lib/prompts.js';
-import { fetchRecentPosts, fetchAllPostList, fetchCategoryList, fetchVisitorCounts } from '../lib/naver-scrape.js';
-import { blogSearchOpenUrl, blogSearchFetchUrl, exact, checkExposure, fetchFromUrl, extractRankedList } from '../lib/naver-search.js';
+import { buildKeywordExtraction, buildCompetitorCompare, buildCompetitiveRewrite, buildAltKeywordsBatch, buildInflowTopicIdeas } from '../lib/prompts.js';
+import { fetchRecentPosts, fetchAllPostList, fetchCategoryList, fetchVisitorCounts, fetchPostBody } from '../lib/naver-scrape.js';
+import { TOPICS, classifyTopic, detectSponsorText, upcomingSeasons } from '../lib/blog-balance.js';
+import { blogSearchOpenUrl, blogSearchFetchUrl, exact, checkExposure, fetchFromUrl, extractRankedList, fetchAutocomplete } from '../lib/naver-search.js';
+import { fetchInflowKeywords, fetchInflowReferrers, parsePastedInflow } from '../lib/creator-advisor.js';
 
 const $ = (id) => document.getElementById(id);
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -80,6 +82,24 @@ function fmtDate(ts) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+// 순위 배지가 "언제 기준"인지 — 방금/n분 전/n시간 전/n일 전. 정확한 시각은 title로.
+function fmtAgo(ts) {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  const min = Math.floor(diff / 60000);
+  if (min < 1) return '방금';
+  if (min < 60) return `${min}분 전`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}시간 전`;
+  return `${Math.floor(hr / 24)}일 전`;
+}
+// "n시간 전 기준" 회색 라벨. 24시간 넘게 안 갱신됐으면 주황으로 강조(오래됨).
+function rankAsOf(ts) {
+  if (!ts) return '';
+  const stale = Date.now() - ts > 24 * 3600 * 1000;
+  const color = stale ? '#a16207' : '#a1a1aa';
+  return `<span class="meta" style="color:${color}" title="${esc(fmtDate(ts))} 조회 기준">${esc(fmtAgo(ts))} 기준</span>`;
+}
 function renderRegression(snaps) {
   const box = $('bulk-regression');
   if (!box) return;
@@ -124,25 +144,32 @@ let rankAbort = false;
 //   { rank: 숫자 }        → 그 순위에서 발견
 //   { rank: null, top }   → 검색은 됐으나 훑은 목록(top개) 안에 내 글 없음(=순위권 밖)
 //   { rank: undefined }   → 조회 실패(네트워크/파싱) — 저장하지 않음
+//   src: 'desktop' | 'mobile' — 어느 화면 기준인지(스케일이 달라 소스 섞이면 순위가 튄다).
 async function findRankForKeyword(keyword, myBlogId) {
   const bid = String(myBlogId).toLowerCase();
-  // 데스크탑 블로그 탭(사용자가 눈으로 보는 화면·정적 렌더)을 1순위로.
-  // 모바일 m_blog을 먼저 쓰면 추천/광고 글이 상단에 끼어 순위가 부풀고(1위→2위),
-  // 데스크탑엔 있는 글이 모바일 결과엔 빠져 "순위권 밖"으로 오판되던 문제가 있었다.
-  // → checkExposure과 동일하게 데스크탑 우선, 모바일은 폴백. (로그아웃 기준)
-  for (const url of [blogSearchOpenUrl(keyword), blogSearchFetchUrl(keyword)]) {
+  // ⚠️ 순위가 조회마다 튀는 큰 원인 = 소스 섞임. 모바일은 추천/인기 글이 상단에 껴서 순위가
+  //   데스크탑보다 +1~2 부풀어, 한 번은 데스크탑·한 번은 모바일이 답하면 같은 실제순위도 숫자가
+  //   달라진다. 그래서 데스크탑을 '여러 번' 시도해 최대한 붙잡고(일시적 빈 결과 대비), 정 안 되면
+  //   그때만 모바일로 폴백하되 소스를 기록해 둔다. (로그아웃 기준)
+  const attempts = [
+    { url: blogSearchOpenUrl(keyword),  src: 'desktop' },
+    { url: blogSearchOpenUrl(keyword),  src: 'desktop' },   // 데스크탑 재시도(소프트블록·로딩 대비)
+    { url: blogSearchFetchUrl(keyword), src: 'mobile' },    // 최후 폴백
+  ];
+  for (let i = 0; i < attempts.length; i++) {
+    const { url, src } = attempts[i];
     try {
       const res = await fetch(url, { credentials: 'omit' });
       if (!res.ok) continue;
       const html = await res.text();
       const list = extractRankedList(html);
-      if (!list.length) continue;
+      if (!list.length) { if (src === 'desktop') await sleep(500); continue; }
       const idx = list.findIndex((x) => x.blogId.toLowerCase() === bid);
-      if (idx >= 0) return { rank: idx + 1, logNo: list[idx].logNo, top: list.length };
-      return { rank: null, logNo: null, top: list.length };
-    } catch (_) { /* 다음 URL 시도 */ }
+      if (idx >= 0) return { rank: idx + 1, logNo: list[idx].logNo, top: list.length, src };
+      return { rank: null, logNo: null, top: list.length, src };
+    } catch (_) { /* 다음 시도 */ }
   }
-  return { rank: undefined, logNo: null, top: 0 };
+  return { rank: undefined, logNo: null, top: 0, src: null };
 }
 
 function setRankStatus(t, cls = '') { const s = $('rank-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
@@ -158,11 +185,17 @@ function rankBadge(rank) {
 function rankDelta(history) {
   const hs = (history || []).filter((h) => h.rank != null);
   if (hs.length < 2) return '';
-  const prev = hs[hs.length - 2].rank, cur = hs[hs.length - 1].rank;
-  const d = prev - cur;
-  if (d > 0) return `<span style="color:#16a34a">▲${d} 좋아짐</span>`;
-  if (d < 0) return `<span style="color:#dc2626">▼${-d} 나빠짐</span>`;
-  return '<span style="color:#a1a1aa">= 그대로</span>';
+  const a = hs[hs.length - 2], b = hs[hs.length - 1];
+  // 마지막 조회가 모바일 폴백이면 스케일이 달라 순위를 그대로 믿기 어렵다는 표시.
+  const mobileNote = b.src === 'mobile' ? ' <span style="color:#a1a1aa" title="이번엔 데스크탑 조회에 실패해 모바일 결과입니다(순위 스케일이 달라 참고용)">· 모바일 참고</span>' : '';
+  // 두 조회의 소스가 다르면(데스크탑↔모바일) 순위차는 스케일 차이일 수 있어 '변화'로 단정하지 않는다.
+  if (a.src && b.src && a.src !== b.src) {
+    return '<span style="color:#a1a1aa" title="직전과 조회 화면(데스크탑/모바일)이 달라 순위 비교를 생략했어요">= 비교 보류</span>' + mobileNote;
+  }
+  const d = a.rank - b.rank;
+  if (d > 0) return `<span style="color:#16a34a">▲${d} 좋아짐</span>` + mobileNote;
+  if (d < 0) return `<span style="color:#dc2626">▼${-d} 나빠짐</span>` + mobileNote;
+  return '<span style="color:#a1a1aa">= 그대로</span>' + mobileNote;
 }
 
 // 최근 순위 흐름(최대 8회)을 한 줄로. 순위권 밖은 '–'.
@@ -180,7 +213,12 @@ function isStruggling(history) {
   if (last.rank == null) return true;      // 순위권 밖
   if (last.rank > 10) return true;         // 상위권 아님
   const hs = h.filter((x) => x.rank != null);
-  if (hs.length >= 2 && hs[hs.length - 1].rank > hs[hs.length - 2].rank) return true; // 나빠짐
+  // 소스가 같을 때만 '나빠짐'으로 인정 — 데스크탑↔모바일 스케일 차이를 가짜 하락으로 잡지 않게.
+  if (hs.length >= 2) {
+    const a = hs[hs.length - 2], b = hs[hs.length - 1];
+    const sameSrc = !a.src || !b.src || a.src === b.src;
+    if (sameSrc && b.rank > a.rank) return true; // 나빠짐
+  }
   return false;
 }
 
@@ -245,7 +283,7 @@ function renderKwRow(k) {
     // 게시글에 연결 안 된('기타') 키워드는 실제 글로 옮길 수 있게 이동 버튼 노출.
     (!k.logNo ? `<button class="az-btn small" data-move-kw="${esc(k.keyword)}" type="button" style="color:#2563eb" title="이 키워드를 실제 게시글에 연결">➡️ 이동</button>` : '') +
     `<button class="az-btn small" data-rank-del="${esc(k.keyword)}" type="button">삭제</button>` +
-    `<div class="az-note" style="flex-basis:100%;margin-top:2px">추이: ${esc(rankSpark(k.history))}</div>` +
+    `<div class="az-note" style="flex-basis:100%;margin-top:2px">추이: ${esc(rankSpark(k.history))}${last ? ` · ${rankAsOf(last.at)}` : ''}</div>` +
     renderAltInline(k.keyword) +
     renderMoveInline(k.keyword) +
     `</li>`;
@@ -268,6 +306,7 @@ function renderGroup(g) {
       `<span class="gttl">${esc(title)}</span>` +
       (g.struggling ? `<span style="font-size:10px;color:#dc2626;white-space:nowrap">● 밀림</span>` : '') +
       `<span style="font-size:11px;color:#71717a;white-space:nowrap">${g.items.length}개</span>` +
+      (g.updatedAt ? `<span style="white-space:nowrap;margin-left:auto">${rankAsOf(g.updatedAt)}</span>` : '') +
     `</summary>` +
     `<ul class="az-list" style="margin:2px 0 8px 6px;padding-left:8px;border-left:2px solid #eef2ff">${linkRow}${g.items.map(renderKwRow).join('')}</ul>` +
     `</details>` +
@@ -297,6 +336,8 @@ async function renderRankList() {
     const ranks = g.items.map((k) => { const l = k.history[k.history.length - 1]; return l ? l.rank : null; }).filter((r) => r != null);
     g.best = ranks.length ? Math.min(...ranks) : null;
     g.struggling = g.items.some((k) => isStruggling(k.history));
+    // 이 그룹이 마지막으로 순위 갱신된 시각 = 소속 키워드 중 가장 최근 스냅샷.
+    g.updatedAt = Math.max(0, ...g.items.map((k) => { const l = k.history[k.history.length - 1]; return l?.at || 0; })) || null;
     return g;
   });
   arr.sort((a, b) => {
@@ -551,8 +592,12 @@ function renderAltInline(keyword) {
   const alts = altByKw.get(keyword);
   if (!alts || !alts.length) return '';
   return `<div style="flex-basis:100%;margin:4px 0 2px;padding:6px 8px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;">` +
-    `<div class="az-note" style="margin:0 0 4px;color:#92400e;">이 키워드 대신 <b style="color:#16a34a">경쟁 낮음</b>부터 노려보세요 (눌러서 추적 추가, 마우스 올리면 이유). ※경쟁도는 추정치.</div>` +
-    alts.map((a) => `<button type="button" class="az-btn small" data-altadd-kw="${esc(a.keyword)}" data-altadd-for="${esc(keyword)}" title="${esc(a.why || '')}" style="margin:2px 4px 2px 0;color:#a16207;">+ ${esc(a.keyword)}${compBadge(a.comp)}</button>`).join('') +
+    `<div class="az-note" style="margin:0 0 4px;color:#92400e;"><b style="color:#16a34a">경쟁 낮음</b>부터 노려보세요. <b>+</b>는 추적 추가, <b style="color:#2563eb">🎯 개선안</b>은 "이 키워드로 상위 가려면 내 글을 어떻게 고칠지" 분석. ※경쟁도는 추정치.</div>` +
+    alts.map((a) =>
+      `<span style="display:inline-flex;align-items:center;margin:2px 8px 2px 0;">` +
+        `<button type="button" class="az-btn small" data-altadd-kw="${esc(a.keyword)}" data-altadd-for="${esc(keyword)}" title="${esc(a.why || '')}" style="color:#a16207;">+ ${esc(a.keyword)}${compBadge(a.comp)}</button>` +
+        `<button type="button" class="az-btn small" data-altcompete-kw="${esc(a.keyword)}" data-altcompete-for="${esc(keyword)}" title="이 키워드로 상위 가려면 내 글을 어떻게 고칠지 분석" style="color:#2563eb;margin-left:3px;">🎯 개선안</button>` +
+      `</span>`).join('') +
     ` <button type="button" class="az-btn small" data-altclose-for="${esc(keyword)}" style="margin:2px 0;">닫기</button>` +
     `</div>`;
 }
@@ -746,7 +791,12 @@ async function competeRewrite() {
     if (out) out.innerHTML = '<div class="az-note">하레 말투로 쓰는 중... (10~20초)</div>';
     const { apiKey } = await getSettings();
     if (!apiKey) { if (out) out.innerHTML = '<div class="az-note" style="color:#dc2626">설정에서 Gemini API 키를 먼저 등록하세요.</div>'; return; }
-    const p = buildCompetitiveRewrite({ keyword, mine, r });
+    let styleSamples = [];
+    try {
+      const { myBlogId } = await getSettings();
+      if (myBlogId) styleSamples = (await listStyleSamples(myBlogId)).filter(x => x.body).map(x => ({ title: x.title, body: x.body }));
+    } catch (_) {}
+    const p = buildCompetitiveRewrite({ keyword, mine, r, styleSamples });
     const raw = await generate({ apiKey, system: p.system, user: p.user, temperature: 0.5, jsonMode: true, disableThinking: true });
     let guides = [];
     try { guides = JSON.parse(raw)?.guides; } catch (_) { guides = []; }
@@ -773,19 +823,36 @@ async function competeRewrite() {
   }
 }
 
-async function competeRun(keyword) {
+// opts.forLogNo — 이 키워드로 아직 순위권에 없어도(대체 키워드 등) 그 게시글을 '내 글'로 삼아
+//   "이 키워드로 상위 가려면 이 글을 어떻게 고칠지"를 분석한다.
+// 네트워크가 멈춰도 competeBusy가 영영 true로 굳지 않게 — 타임아웃 fetch.
+async function fetchWithTimeout(url, ms = 9000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { credentials: 'omit', signal: ctrl.signal }); }
+  finally { clearTimeout(t); }
+}
+
+async function competeRun(keyword, opts = {}) {
   if (competeBusy) return;
   competeBusy = true;
+  // 클릭한 버튼에 즉시 반응 표시(버튼이 화면 아래라 반응이 안 보여 "안 눌린다"고 느껴지던 문제).
+  const btn = opts.btn || null;
+  const origText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 분석 중...'; }
   try {
     const { apiKey, myBlogId } = await getSettings();
     if (!myBlogId) { setRankStatus('설정에서 내 블로그 ID부터 등록하세요.', 'err'); return; }
     if (!apiKey) { setRankStatus('설정에서 Gemini API 키를 먼저 등록하세요.', 'err'); return; }
+    // 즉시 로딩 패널 + 스크롤 — 클릭이 먹혔다는 확실한 피드백.
+    setCompeteHtml(`<div class="az-card" style="border:1px solid #e4e4e7;padding:12px;"><b>🥊 "${esc(keyword)}" 경쟁 분석 중...</b><div class="az-note" style="margin-top:4px;">상위 글과 내 글을 불러와 비교하는 중이에요 (몇 초 걸려요).</div></div>`);
+    try { $('rank-compete').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
     setRankStatus(`"${keyword}" 검색결과 불러오는 중...`);
     // 데스크탑 블로그 탭에서 순위 목록을 뽑는다(사용자가 보는 화면 기준).
     let list = [];
     for (const url of [blogSearchOpenUrl(keyword), blogSearchFetchUrl(keyword)]) {
       try {
-        const res = await fetch(url, { credentials: 'omit' });
+        const res = await fetchWithTimeout(url);
         if (!res.ok) continue;
         list = extractRankedList(await res.text());
         if (list.length) break;
@@ -811,13 +878,19 @@ async function competeRun(keyword) {
       await sleep(400);
     }
     if (!competitors.length) { setRankStatus('경쟁 글 본문을 불러오지 못했어요.', 'err'); return; }
-    // 내 글(순위에 잡혔으면) 본문
+    // 내 글: 순위에 잡혔으면 그 글, 아니면(대체 키워드 등) forLogNo로 지정된 글을 '내 글'로.
     let mine = null;
     if (idx >= 0) {
       try {
         const mp = await fetchFromUrl(`https://blog.naver.com/${list[idx].blogId}/${list[idx].logNo}`);
         mine = { rank: idx + 1, title: mp.title, body: mp.body };
       } catch (_) { mine = { rank: idx + 1, title: '', body: '' }; }
+    } else if (opts.forLogNo) {
+      setRankStatus('내 글 본문 불러오는 중...');
+      try {
+        const mp = await fetchFromUrl(`https://blog.naver.com/${myBlogId}/${opts.forLogNo}`);
+        mine = { rank: null, title: mp.title, body: mp.body };
+      } catch (_) { mine = { rank: null, title: '', body: '' }; }
     }
     setRankStatus('경쟁 분석 중... (Gemini)');
     const p = buildCompetitorCompare({ keyword, mine, competitors });
@@ -830,8 +903,10 @@ async function competeRun(keyword) {
   } catch (err) {
     console.error(err);
     setRankStatus(`경쟁 분석 실패: ${err.message}`, 'err');
+    setCompeteHtml(`<div class="az-card" style="border:1px solid #fecaca;padding:12px;color:#b91c1c;">경쟁 분석 실패: ${esc(err.message)}<br><span class="az-note" style="color:#a1a1aa">잠시 후 다시 눌러보세요.</span></div>`);
   } finally {
     competeBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
   }
 }
 
@@ -859,6 +934,16 @@ $('rank-list').addEventListener('click', async (e) => {
     // 그 키워드의 대체 키워드도 제거.
     altByKw.delete(kw);
     await renderRankList();
+    return;
+  }
+  // 대체 키워드 → 그 키워드로 상위 가려면 내 글을 어떻게 고칠지 경쟁 분석 (🎯 개선안)
+  const altComp = e.target.closest('[data-altcompete-kw]');
+  if (altComp) {
+    const kw = altComp.getAttribute('data-altcompete-kw');
+    const forKw = altComp.getAttribute('data-altcompete-for');
+    const src = (await listRankKeywords()).find((k) => k.keyword === forKw);
+    if (!src?.logNo) { setRankStatus('이 대체안은 연결된 게시글이 없어 개선안을 낼 수 없어요. 먼저 게시글에 연결(이동)하세요.', 'warn'); return; }
+    await competeRun(kw, { forLogNo: src.logNo, btn: altComp });
     return;
   }
   // 인라인 대체 키워드 추가 (+ 버튼)
@@ -914,7 +999,7 @@ $('rank-list').addEventListener('click', async (e) => {
   const alt = e.target.closest('[data-alt-kw]');
   if (alt) { await altKeywordsRun(alt.getAttribute('data-alt-kw')); return; }
   const comp = e.target.closest('[data-compete-kw]');
-  if (comp) { await competeRun(comp.getAttribute('data-compete-kw')); }
+  if (comp) { await competeRun(comp.getAttribute('data-compete-kw'), { btn: comp }); }
 });
 
 renderRankList();
@@ -1051,6 +1136,107 @@ function renderVisitor(hist) {
   } else { warn.innerHTML = ''; }
 }
 
+// 게시글 발행일 파싱 — PostList의 addDate는 최근글은 상대("9시간 전"), 오래된 글은 "2026. 7. 31.".
+function parseAddDate(s, now = new Date()) {
+  const t = String(s || '').trim();
+  if (!t) return null;
+  const dayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  let m;
+  if ((m = t.match(/^(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?$/))) return new Date(+m[1], +m[2] - 1, +m[3]);
+  if (/방금|초\s*전|분\s*전|시간\s*전/.test(t)) return dayOf(now);
+  if (/어제/.test(t)) { const d = new Date(now); d.setDate(d.getDate() - 1); return dayOf(d); }
+  if ((m = t.match(/(\d+)\s*일\s*전/))) { const d = new Date(now); d.setDate(d.getDate() - (+m[1])); return dayOf(d); }
+  return null;
+}
+
+// 이번 주 vs 지난 주를 한눈에: 방문자 변화 + 발행 수 + 새로 빠진 글 + 순위 하락 → 원인 한 줄.
+// 방문자수가 안 느는 이유를 "발행 공백 / 누락 / 순위 하락" 중 무엇인지 짚어준다.
+async function renderWeeklyDiagnosis(hist) {
+  const box = $('visitor-weekly');
+  if (!box) return;
+  const DAY = 86400000, now = new Date();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const thisStart = today0 - 6 * DAY;    // 최근 7일(오늘 포함)
+  const prevStart = today0 - 13 * DAY;   // 그 전 7일
+
+  // 1) 방문자 이번주 vs 지난주 평균
+  const entries = Object.entries(hist || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  const counts = entries.map((e) => e[1]);
+  const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
+  const avg7 = mean(counts.slice(-7)), avgPrev7 = mean(counts.slice(-14, -7));
+  const vPct = (avgPrev7 && avg7 != null) ? (avg7 - avgPrev7) / avgPrev7 * 100 : null;
+
+  // 2) 발행 수(이번주/지난주) — 게시글 목록 addDate 기준
+  let pubThis = null, pubPrev = null;
+  try {
+    const { myBlogId } = await getSettings();
+    if (myBlogId) {
+      const posts = await fetchAllPostList(myBlogId, { max: 60 });
+      pubThis = 0; pubPrev = 0;
+      for (const p of posts) {
+        const d = parseAddDate(p.addDate, now); if (!d) continue;
+        const t = d.getTime();
+        if (t >= thisStart) pubThis++;
+        else if (t >= prevStart && t < thisStart) pubPrev++;
+      }
+    }
+  } catch (_) { /* 발행 수 실패해도 나머지는 보여줌 */ }
+
+  // 3) 최근 새로 빠진 글(노출 회귀) — 최신 스냅샷 vs 약 7일 전 스냅샷
+  let dropped = [];
+  try {
+    const snaps = await getExposureSnaps();
+    if (snaps.length >= 2) {
+      const latest = snaps[snaps.length - 1];
+      let base = null;
+      for (let i = snaps.length - 2; i >= 0; i--) { if (latest.at - snaps[i].at >= 6 * DAY) { base = snaps[i]; break; } }
+      if (!base) base = snaps[0];
+      for (const [logNo, cur] of Object.entries(latest.byLogNo || {})) {
+        const b = base.byLogNo?.[logNo];
+        if (b && b.status === 'exposed' && cur.status === 'notfound') dropped.push(cur.title || logNo);
+      }
+    }
+  } catch (_) {}
+
+  // 4) 순위 하락 키워드 수 — 최신 vs 약 7일 전(소스 다르면 스케일 차이라 제외)
+  let declined = 0;
+  try {
+    for (const k of await listRankKeywords()) {
+      const h = k.history || [];
+      if (h.length < 2) continue;
+      const latest = h[h.length - 1];
+      let base = null;
+      for (let i = h.length - 2; i >= 0; i--) { if (latest.at - h[i].at >= 6 * DAY) { base = h[i]; break; } }
+      if (!base) base = h[0];
+      const a = base.rank, b = latest.rank;
+      if (a != null && b == null) declined++;                                   // 순위권 밖으로
+      else if (a != null && b != null && b > a && (!base.src || !latest.src || base.src === latest.src)) declined++;
+    }
+  } catch (_) {}
+
+  if (avgPrev7 == null && pubThis == null) { box.innerHTML = ''; return; }
+
+  // 원인 한 줄 — 강한 순서대로.
+  const notes = [];
+  if (dropped.length) notes.push(`🔴 <b>새로 빠진 글 ${dropped.length}개</b>가 검색 유입을 깎고 있어요 — <b>누락 복구</b>부터 (${esc(dropped.slice(0, 2).join(', '))}${dropped.length > 2 ? ' 외' : ''})`);
+  if (pubThis != null && pubPrev != null && pubThis < pubPrev) notes.push(`🟠 발행이 지난주 <b>${pubPrev}개</b> → 이번주 <b>${pubThis}개</b>로 줄었어요 — 새 글이 유입 엔진이에요`);
+  if (declined) notes.push(`🟡 <b>순위 하락 키워드 ${declined}개</b> — 밀린 키워드는 <b>경쟁 분석 → 🎯 개선안</b>으로 보강`);
+  if (!notes.length) {
+    if (vPct != null && vPct <= -5) notes.push('뚜렷한 누락·발행공백은 안 보여요 — 순위 정체(수요 큰 키워드 미확보)일 가능성. 대체 키워드를 <b>수요 있는 쪽</b>으로.');
+    else if (vPct != null && vPct >= 5) notes.push('✔ 이번 주 상승 흐름이에요. 발행 리듬 유지하세요.');
+    else notes.push('큰 하락 요인은 없어요. 방문이 정체면 <b>니치 키워드만 1위</b>일 수 있어요 — 검색 수요 큰 키워드를 1페이지로.');
+  }
+
+  const arrow = vPct == null ? '' : (vPct >= 0 ? `<span style="color:#16a34a">▲${vPct.toFixed(0)}%</span>` : `<span style="color:#dc2626">▼${Math.abs(vPct).toFixed(0)}%</span>`);
+  const pubStr = (pubThis != null && pubPrev != null) ? `발행 <b>${pubThis}</b>(지난주 ${pubPrev}) · ` : '';
+  box.innerHTML =
+    `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;">` +
+    `<div style="font-weight:700;color:#334155;margin-bottom:4px;">📊 주간 진단 <span style="font-weight:400;color:#94a3b8;font-size:11px;">(이번 주 vs 지난 주)</span></div>` +
+    `<div class="az-note" style="margin:0 0 6px;">방문자 ${arrow || '—'} · ${pubStr}새로 빠진 글 <b>${dropped.length}</b> · 순위 하락 <b>${declined}</b></div>` +
+    `<ul style="margin:0;padding-left:16px;font-size:12px;color:#475569;line-height:1.6;">${notes.map((n) => `<li>${n}</li>`).join('')}</ul>` +
+    `</div>`;
+}
+
 async function visitorRefresh(silent = false) {
   try {
     if (!silent) setVisitorStatus('불러오는 중...');
@@ -1060,6 +1246,7 @@ async function visitorRefresh(silent = false) {
     if (!Object.keys(counts).length) { if (!silent) setVisitorStatus('방문자수를 불러오지 못했어요.', 'err'); return; }
     const hist = await mergeVisitorCounts(counts);
     renderVisitor(hist);
+    renderWeeklyDiagnosis(hist);
     if (!silent) setVisitorStatus(`갱신됨 (기록 ${Object.keys(hist).length}일치).`, 'ok');
   } catch (err) {
     console.error(err);
@@ -1069,4 +1256,380 @@ async function visitorRefresh(silent = false) {
 
 $('visitor-refresh').addEventListener('click', () => visitorRefresh(false));
 // 로드 시: 저장된 이력 먼저 그리고, 백그라운드로 최신 5일치 병합(이력 촘촘하게).
+// 저장된 이력으로 차트 먼저 그리고(즉시), 최신 5일치 병합 후 주간 진단까지 렌더(visitorRefresh 안에서).
 getVisitorHist().then((hist) => { renderVisitor(hist); visitorRefresh(true); });
+
+
+// ── 유입 키워드 → 주제 추천 ───────────────────────────────────
+// 어드바이저 실제 유입 검색어(또는 붙여넣기) → 자동완성으로 폭 확인 → Gemini 분석 → 주제/제목/대표검색어.
+// 채택한 주제는 chrome.storage의 pending_draft_topic_v1로 초안 탭에 넘긴다(초안 탭이 읽고 지움).
+const INFLOW_CACHE_KEY = 'inflow_last_v1';
+let inflowData = { keywords: [], referrers: [], period: '', source: '' };
+let inflowIdeas = null;
+function setInflowStatus(t, cls = '') { const s = $('inflow-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
+
+function renderInflowKeywords() {
+  const box = $('inflow-keywords');
+  if (!box) return;
+  const kws = inflowData.keywords || [];
+  if (!kws.length) { box.classList.add('hidden'); $('inflow-wish-row')?.classList.add('hidden'); return; }
+  const total = kws.reduce((a, k) => a + (k.cv || 0), 0);
+  const top = kws.slice(0, 30);
+  box.innerHTML =
+    `<div class="az-note" style="margin:0 0 4px;">${esc(inflowData.source)} · ${esc(inflowData.period)} · 검색어 ${kws.length}개${total ? ` · 유입 합계 ${total.toLocaleString()}` : ''}` +
+    (inflowData.referrers?.length ? ` · 경로: ${inflowData.referrers.slice(0, 5).map(r => `${esc(r.referrer)}${r.value != null ? ` ${r.value}` : ''}`).join(', ')}` : '') + `</div>` +
+    `<div style="display:flex;flex-wrap:wrap;gap:4px;">` +
+    top.map(k => `<span style="font-size:12px;border:1px solid #e4e4e7;border-radius:999px;padding:2px 8px;background:#fafafa;">${esc(k.keyword)}${k.cv != null ? ` <b>${k.cv}</b>` : ''}</span>`).join('') +
+    (kws.length > top.length ? `<span class="az-note">+${kws.length - top.length}</span>` : '') +
+    `</div>`;
+  box.classList.remove('hidden');
+  $('inflow-wish-row')?.classList.remove('hidden');
+}
+
+async function inflowFetch() {
+  const btn = $('inflow-fetch');
+  try {
+    btn.disabled = true;
+    const { myBlogId } = await getSettings();
+    if (!myBlogId) { setInflowStatus('설정에서 내 블로그 ID부터 등록하세요.', 'err'); return; }
+    const interval = $('inflow-interval')?.value || 'month';
+    setInflowStatus('어드바이저에서 유입 검색어 읽는 중...');
+    const keywords = await fetchInflowKeywords(myBlogId, { interval, limit: 100 });
+    if (!keywords.length) { setInflowStatus('유입 검색어가 비어 있어요. 어드바이저 로그인 상태와 기간을 확인하거나 붙여넣기를 쓰세요.', 'err'); return; }
+    let referrers = [];
+    try { referrers = await fetchInflowReferrers(myBlogId, { interval }); } catch (_) {}
+    inflowData = { keywords, referrers, period: interval === 'week' ? '최근 7일' : '최근 30일', source: '크리에이터 어드바이저' };
+    inflowIdeas = null; $('inflow-out')?.classList.add('hidden');
+    try { await chrome.storage.local.set({ [INFLOW_CACHE_KEY]: { ...inflowData, at: Date.now() } }); } catch (_) {}
+    renderInflowKeywords();
+    setInflowStatus(`유입 검색어 ${keywords.length}개 가져옴. "주제 추천 받기"를 누르세요.`, 'ok');
+  } catch (err) {
+    console.error('[inflowFetch]', err);
+    setInflowStatus(`가져오기 실패: ${err.message} — "직접 붙여넣기"로 진행할 수 있어요.`, 'err');
+    $('inflow-paste-box')?.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function inflowUsePaste() {
+  const keywords = parsePastedInflow($('inflow-paste')?.value || '');
+  if (!keywords.length) { setInflowStatus('붙여넣은 내용에서 검색어를 찾지 못했어요. 한 줄에 "검색어 숫자" 형태로.', 'err'); return; }
+  const interval = $('inflow-interval')?.value || 'month';
+  inflowData = { keywords, referrers: [], period: interval === 'week' ? '최근 7일' : '최근 30일', source: '붙여넣기' };
+  inflowIdeas = null; $('inflow-out')?.classList.add('hidden');
+  renderInflowKeywords();
+  setInflowStatus(`검색어 ${keywords.length}개 읽음. "주제 추천 받기"를 누르세요.`, 'ok');
+}
+
+async function inflowIdeasRun() {
+  const btn = $('inflow-ideas');
+  const out = $('inflow-out');
+  try {
+    btn.disabled = true;
+    const { apiKey, myBlogId } = await getSettings();
+    if (!apiKey) { setInflowStatus('설정에서 Gemini API 키를 먼저 등록하세요.', 'err'); return; }
+    if (!inflowData.keywords?.length) { setInflowStatus('먼저 유입 검색어를 가져오거나 붙여넣으세요.', 'err'); return; }
+
+    // 상위 유입 검색어 8개의 자동완성 — "사람들이 실제로 치는 폭"의 근거.
+    setInflowStatus('자동완성으로 검색어 폭 확인 중...');
+    const autocomplete = {};
+    const seeds = inflowData.keywords.slice(0, 8).map(k => k.keyword);
+    for (const q of seeds) {
+      autocomplete[q] = await fetchAutocomplete(q);
+      await sleep(250);
+    }
+    let recentTitles = [];
+    if (myBlogId) {
+      try { recentTitles = (await fetchRecentPosts(myBlogId, 40)).map(p => p.title).filter(Boolean); } catch (_) {}
+    }
+    setInflowStatus('Gemini가 유입 유형을 분석하고 주제를 뽑는 중... (20~40초)');
+    const p = buildInflowTopicIdeas({
+      keywords: inflowData.keywords, referrers: inflowData.referrers, recentTitles, autocomplete,
+      period: inflowData.period, wish: ($('inflow-wish')?.value || '').trim(),
+    });
+    const raw = await generate({ apiKey, system: p.system, user: p.user, temperature: 0.4, jsonMode: true });
+    let r = null;
+    try { r = JSON.parse(raw); } catch (_) { r = null; }
+    if (!r || !Array.isArray(r.ideas)) throw new Error('분석 결과를 읽지 못했어요. 다시 시도해보세요.');
+    inflowIdeas = r;
+    renderInflowIdeas();
+    setInflowStatus(`주제 ${r.ideas.length}개 추천 완료.`, 'ok');
+  } catch (err) {
+    console.error('[inflowIdeas]', err);
+    setInflowStatus(`주제 추천 실패: ${err.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderInflowIdeas() {
+  const out = $('inflow-out');
+  const r = inflowIdeas;
+  if (!out || !r) return;
+  const list = (arr) => (Array.isArray(arr) && arr.length) ? `<ul style="margin:4px 0 0 16px;padding:0;font-size:13px;">${arr.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  out.innerHTML =
+    `<div style="border-left:3px solid #f59e0b;padding:8px 10px;background:#fffbeb;border-radius:4px;font-size:13px;white-space:pre-wrap;">${esc(r.summary || '')}</div>` +
+    (Array.isArray(r.types) && r.types.length ?
+      `<div style="margin-top:8px;font-weight:600;">유입 유형</div>` +
+      `<div style="font-size:13px;">${r.types.map(t => `<div style="padding:3px 0;border-bottom:1px dashed #e4e4e7;"><b>${esc(t.type)}</b> <span style="color:#2563eb;">${esc(t.share || '')}</span> — ${esc((t.examples || []).join(', '))}${t.note ? `<div class="az-note">${esc(t.note)}</div>` : ''}</div>`).join('')}</div>` : '') +
+    (r.gaps?.length ? `<div style="margin-top:8px;font-weight:600;">기회 (유입은 있는데 글이 적은 곳)</div>${list(r.gaps)}` : '') +
+    (r.overdone?.length ? `<div style="margin-top:8px;font-weight:600;">과잉 (글은 많은데 유입이 없는 곳)</div>${list(r.overdone)}` : '') +
+    `<div style="margin-top:10px;font-weight:600;">다음 글 주제 추천</div>` +
+    r.ideas.map((it, i) =>
+      `<div style="border-left:3px solid #2563eb;padding:8px 10px;margin-top:6px;background:#fafafa;border-radius:4px;">` +
+      `<div style="font-weight:600;">${i + 1}. ${esc(it.title || it.topic || '')} <span style="font-size:11px;color:#71717a;font-weight:400;">${esc(it.kind || '')}</span></div>` +
+      `<div style="font-size:12px;margin-top:3px;">대표 검색어 <b>${esc(it.primaryKeyword || '')}</b>${it.longTail?.length ? ` + ${esc(it.longTail.join(', '))}` : ''}</div>` +
+      (it.why ? `<div class="az-note" style="margin-top:3px;">${esc(it.why)}</div>` : '') +
+      (it.evidence ? `<div class="az-note" style="color:#a1a1aa;">근거: ${esc(it.evidence)}</div>` : '') +
+      `<div class="az-row" style="margin-top:6px;gap:4px;"><button class="az-btn small" data-inflow-use="${i}" type="button">초안 작성에 쓰기</button><button class="az-btn small" data-inflow-track="${i}" type="button">순위 추적에 추가</button></div>` +
+      `</div>`
+    ).join('');
+  out.classList.remove('hidden');
+}
+
+$('inflow-fetch')?.addEventListener('click', inflowFetch);
+$('inflow-paste-toggle')?.addEventListener('click', () => $('inflow-paste-box')?.classList.toggle('hidden'));
+$('inflow-paste-use')?.addEventListener('click', inflowUsePaste);
+$('inflow-ideas')?.addEventListener('click', inflowIdeasRun);
+$('inflow-out')?.addEventListener('click', async (e) => {
+  const useBtn = e.target.closest('[data-inflow-use]');
+  const trackBtn = e.target.closest('[data-inflow-track]');
+  if (useBtn) {
+    const it = inflowIdeas?.ideas?.[Number(useBtn.dataset.inflowUse)];
+    if (!it) return;
+    try {
+      await chrome.storage.local.set({ pending_draft_topic_v1: { title: it.title, topic: it.topic, primaryKeyword: it.primaryKeyword, longTail: it.longTail || [], at: Date.now() } });
+      window.parent?.postMessage({ type: 'hare:showTab', tab: 'draft' }, '*');
+      useBtn.textContent = '초안 탭으로 보냈어요';
+    } catch (err) { setInflowStatus(`보내기 실패: ${err.message}`, 'err'); }
+  } else if (trackBtn) {
+    const it = inflowIdeas?.ideas?.[Number(trackBtn.dataset.inflowTrack)];
+    if (!it?.primaryKeyword) return;
+    try {
+      await addRankKeyword(it.primaryKeyword, {});
+      trackBtn.textContent = '추적 목록에 추가됨';
+      if (typeof renderRankList === 'function') { try { await renderRankList(); } catch (_) {} }
+    } catch (err) { setInflowStatus(`추가 실패: ${err.message}`, 'err'); }
+  }
+});
+
+// 마지막 조회 결과 복원 — 탭 열 때마다 다시 가져오지 않게.
+(async () => {
+  try {
+    const r = await chrome.storage.local.get(INFLOW_CACHE_KEY);
+    const c = r[INFLOW_CACHE_KEY];
+    if (c?.keywords?.length) { inflowData = { keywords: c.keywords, referrers: c.referrers || [], period: c.period, source: c.source }; renderInflowKeywords(); }
+  } catch (_) {}
+})();
+
+// ── 주제·협찬 밸런스 (맛집·뷰티·스터디) ─────────────────────────────
+// 축 분포 + 협찬 비율·간격. 자동 판정이 틀리면 목록에서 눌러 고친다(BAL_OVERRIDE_KEY에 기억).
+const BAL_OVERRIDE_KEY = 'balance_overrides_v1';   // { logNo: { topic?, sponsor? } }
+const BAL_AUTO_KEY = 'balance_sponsor_auto_v1';    // { logNo: '감지된 단어' | '' } — 본문 재조회 방지
+const TOPIC_COLOR = { '맛집': '#ea580c', '뷰티': '#db2777', '스터디': '#2563eb', '기타': '#a1a1aa' };
+let balRows = [];
+function setBalStatus(t, cls = '') { const s = $('bal-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
+const normTitle = (t) => String(t || '').replace(/\s+/g, '').toLowerCase();
+
+async function balRun() {
+  const btn = $('bal-run');
+  try {
+    btn.disabled = true;
+    const { myBlogId } = await getSettings();
+    if (!myBlogId) { setBalStatus('설정에서 내 블로그 ID부터 등록하세요.', 'err'); return; }
+    const n = parseInt($('bal-scope').value, 10) || 30;
+    setBalStatus('글 목록 가져오는 중...');
+    const [posts, catMap] = await Promise.all([fetchAllPostList(myBlogId, { max: n }), fetchCategoryList(myBlogId).catch(() => ({}))]);
+    if (!posts.length) { setBalStatus('글을 가져오지 못했어요. 블로그 ID를 확인해주세요.', 'err'); return; }
+    const store = await chrome.storage.local.get([BAL_OVERRIDE_KEY, BAL_AUTO_KEY]);
+    const over = store[BAL_OVERRIDE_KEY] || {};
+    const auto = store[BAL_AUTO_KEY] || {};
+
+    // 초안 탭에서 협찬글로 만든 초안 — 제목이 같으면 협찬으로 본다.
+    const sponsorTitles = new Set();
+    try {
+      for (const d of await listDraftInputs()) {
+        if (d.postType !== 'sponsor') continue;
+        const t = String(d.final || d.stage1 || '').split('\n')[0];
+        if (t.trim()) sponsorTitles.add(normTitle(t));
+      }
+    } catch (_) {}
+
+    // 본문 읽어 협찬 단어 감지 — 이미 본 글은 캐시. 동시에 4개씩.
+    if ($('bal-body').checked) {
+      const todo = posts.filter((p) => !(p.logNo in auto));
+      let done = 0;
+      const worker = async () => {
+        while (todo.length) {
+          const p = todo.shift();
+          try { auto[p.logNo] = detectSponsorText(await fetchPostBody(myBlogId, p.logNo)) || ''; } catch (_) { /* 다음에 다시 */ }
+          setBalStatus(`본문 확인 중... ${++done}/${done + todo.length}`);
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      await chrome.storage.local.set({ [BAL_AUTO_KEY]: auto });
+    }
+
+    const now = new Date();
+    balRows = posts.map((p) => {
+      const o = over[p.logNo] || {};
+      const autoTopic = classifyTopic(p.title, catMap[p.categoryNo] || '');
+      const autoSponsor = !!auto[p.logNo] || sponsorTitles.has(normTitle(p.title));
+      return {
+        logNo: p.logNo, title: p.title, date: parseAddDate(p.addDate, now),
+        topic: o.topic || autoTopic, topicManual: !!o.topic,
+        sponsor: typeof o.sponsor === 'boolean' ? o.sponsor : autoSponsor, sponsorManual: typeof o.sponsor === 'boolean',
+        sponsorWhy: auto[p.logNo] || (sponsorTitles.has(normTitle(p.title)) ? '협찬 초안' : ''),
+      };
+    });
+    renderBalance();
+    setBalStatus('점검 완료.', 'ok');
+  } catch (err) {
+    console.error(err);
+    setBalStatus(`실패: ${err.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderBalance() {
+  const rows = balRows;
+  const total = rows.length;
+  if (!total) return;
+  const DAY = 86400000;
+  const now = new Date();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const cnt = Object.fromEntries(TOPICS.map((t) => [t, 0]));
+  for (const r of rows) cnt[r.topic] = (cnt[r.topic] || 0) + 1;
+  const pct = (k) => Math.round((cnt[k] / total) * 100);
+  const axis = cnt['맛집'] + cnt['뷰티'] + cnt['스터디'];
+  const axisPct = Math.round((axis / total) * 100);
+
+  const sp = rows.filter((r) => r.sponsor);
+  const spPct = Math.round((sp.length / total) * 100);
+  const sp7 = sp.filter((r) => r.date && r.date.getTime() >= today0 - 6 * DAY).length;
+  // 최근 30일 안에서 연속 7일 창의 협찬 최대치 — 몰아쓰기 흔적.
+  let maxWin = 0, maxWinStart = null;
+  const spDates = sp.map((r) => r.date?.getTime()).filter(Boolean).sort((a, b) => a - b);
+  for (let i = 0; i < spDates.length; i++) {
+    if (spDates[i] < today0 - 30 * DAY) continue;
+    const c = spDates.filter((t) => t >= spDates[i] && t < spDates[i] + 7 * DAY).length;
+    if (c > maxWin) { maxWin = c; maxWinStart = new Date(spDates[i]); }
+  }
+
+  // 다음 글 추천
+  const tips = [];
+  if (sp7 >= 3) tips.push(`<b style="color:#dc2626">최근 7일 협찬 ${sp7}개</b> — 몰아쓰기 구간이에요. 다음 2~3개는 내돈내산 일반글로 쓰세요.`);
+  else if (sp7 === 2) tips.push(`최근 7일 협찬 ${sp7}개 — 다음 글은 일반글이 안전해요.`);
+  if (spPct > 50) tips.push(`협찬 비율 ${spPct}% — 절반을 넘었어요. 상업성 신호가 커지니 일반글 비중을 올리세요.`);
+  const axes = ['맛집', '뷰티', '스터디'].sort((a, b) => cnt[a] - cnt[b]);
+  if (cnt[axes[0]] === 0) tips.push(`최근 ${total}개 중 <b>${axes[0]}</b> 글이 0개예요. 축으로 키우려면 2주에 1개는 쓰세요.`);
+  else if (pct(axes[0]) < 15) tips.push(`<b>${axes[0]}</b> 비중이 ${pct(axes[0])}%로 가장 낮아요. 다음 일반글은 ${axes[0]} 쪽을 추천해요.`);
+  if (pct('기타') >= 30) tips.push(`세 축 밖의 글(기타)이 ${pct('기타')}%예요. 대표 주제가 흐려지니 줄이거나 세 축 중 하나로 묶을 수 있는지 보세요.`);
+  if (!tips.length) tips.push('균형 좋아요. 지금 흐름 유지하세요.');
+
+  const stat = (v, l, color = '') => `<div class="az-stat"><div class="v"${color ? ` style="color:${color}"` : ''}>${v}</div><div class="l">${l}</div></div>`;
+  const spColor = (sp7 >= 3 || spPct > 50) ? '#dc2626' : (sp7 === 2 || spPct > 35) ? '#ca8a04' : '#16a34a';
+  let html = `<div class="az-summary" style="grid-template-columns:repeat(4,1fr)">` +
+    TOPICS.map((t) => stat(`${pct(t)}%`, `${t} ${cnt[t]}개`, TOPIC_COLOR[t])).join('') + `</div>` +
+    `<div style="display:flex;height:10px;border-radius:5px;overflow:hidden;margin:8px 0">` +
+    TOPICS.map((t) => cnt[t] ? `<div title="${t} ${cnt[t]}" style="width:${(cnt[t] / total) * 100}%;background:${TOPIC_COLOR[t]}"></div>` : '').join('') + `</div>` +
+    `<div class="az-note" style="margin:0 0 8px">세 축 합계 <b>${axisPct}%</b> (최근 ${total}개 기준)</div>` +
+    `<div class="az-summary" style="grid-template-columns:repeat(3,1fr)">` +
+    stat(`${spPct}%`, `협찬 ${sp.length}/${total}`, spColor) +
+    stat(sp7, '최근 7일 협찬', sp7 >= 3 ? '#dc2626' : sp7 === 2 ? '#ca8a04' : '#16a34a') +
+    stat(maxWin, `30일 내 7일 최대${maxWinStart ? ` (${maxWinStart.getMonth() + 1}/${maxWinStart.getDate()}~)` : ''}`, maxWin >= 3 ? '#dc2626' : '') +
+    `</div>` +
+    `<div style="font-weight:600;font-size:13px;margin:10px 0 4px">다음 글 추천</div>` +
+    `<ul class="az-list">${tips.map((t) => `<li class="hist-item"><span class="ttl">${t}</span></li>`).join('')}</ul>` +
+    `<div style="font-weight:600;font-size:13px;margin:10px 0 4px">글 목록 <span class="az-note" style="font-weight:400">— 축 배지를 누르면 축이 바뀌고, 협찬 배지를 누르면 협찬/일반이 바뀌어요</span></div>` +
+    `<ul class="az-list">` + rows.map((r, i) => {
+      const d = r.date ? `${r.date.getMonth() + 1}/${r.date.getDate()}` : '-';
+      return `<li class="hist-item" style="display:flex;gap:6px;align-items:center">` +
+        `<span style="color:#a1a1aa;font-size:11px;min-width:34px">${d}</span>` +
+        `<button type="button" data-bal-topic="${i}" class="az-btn small" style="padding:1px 6px;color:#fff;background:${TOPIC_COLOR[r.topic]};border:none">${r.topic}${r.topicManual ? '·수동' : ''}</button>` +
+        `<button type="button" data-bal-sp="${i}" class="az-btn small" title="${esc(r.sponsorWhy ? `감지: ${r.sponsorWhy}` : '')}" style="padding:1px 6px;${r.sponsor ? 'color:#fff;background:#7c3aed;border:none' : ''}">${r.sponsor ? '협찬' : '일반'}${r.sponsorManual ? '·수동' : ''}</button>` +
+        `<span class="ttl" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.title)}</span></li>`;
+    }).join('') + `</ul>`;
+  $('bal-out').innerHTML = html;
+  $('bal-out').classList.remove('hidden');
+}
+
+async function saveBalOverride(logNo, patch) {
+  const cur = (await chrome.storage.local.get(BAL_OVERRIDE_KEY))[BAL_OVERRIDE_KEY] || {};
+  cur[logNo] = { ...(cur[logNo] || {}), ...patch };
+  await chrome.storage.local.set({ [BAL_OVERRIDE_KEY]: cur });
+}
+$('bal-out')?.addEventListener('click', async (e) => {
+  const tb = e.target.closest('[data-bal-topic]');
+  const sb = e.target.closest('[data-bal-sp]');
+  if (tb) {
+    const r = balRows[+tb.dataset.balTopic];
+    r.topic = TOPICS[(TOPICS.indexOf(r.topic) + 1) % TOPICS.length];
+    r.topicManual = true;
+    await saveBalOverride(r.logNo, { topic: r.topic });
+    renderBalance();
+  } else if (sb) {
+    const r = balRows[+sb.dataset.balSp];
+    r.sponsor = !r.sponsor;
+    r.sponsorManual = true;
+    await saveBalOverride(r.logNo, { sponsor: r.sponsor });
+    renderBalance();
+  }
+});
+$('bal-run')?.addEventListener('click', balRun);
+
+// ── 시즌 키워드 캘린더 ──────────────────────────────────────────
+function setSeasonStatus(t, cls = '') { const s = $('season-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
+let seasonAc = {};   // { 검색어: [자동완성...] }
+function renderSeason() {
+  const box = $('season-out');
+  if (!box) return;
+  const region = ($('season-region')?.value || '').trim();
+  const items = upcomingSeasons(new Date(), 6);
+  const md = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+  const byCat = { '맛집': [], '뷰티': [], '스터디': [] };
+  for (const it of items) (byCat[it.cat] ||= []).push(it);
+  box.innerHTML = Object.entries(byCat).map(([cat, list]) => !list.length ? '' :
+    `<div style="font-weight:600;font-size:13px;margin:8px 0 4px;color:${TOPIC_COLOR[cat]}">${cat}</div>` +
+    list.map((it) => {
+      const when = it.active ? `<b style="color:#16a34a">지금 시즌</b> (~${md(it.end)})`
+        : it.late ? `<b style="color:#dc2626">서둘러요</b> — ${md(it.start)} 시작`
+        : `${md(it.writeBy)}까지 발행 권장 (${md(it.start)} 시작)`;
+      const chips = it.keywords.map((k) => {
+        const q = region ? `${region} ${k}` : k;
+        const ac = seasonAc[q];
+        const badge = ac ? (ac.length ? ` <span style="color:#16a34a">●${ac.length}</span>` : ' <span style="color:#a1a1aa">○</span>') : '';
+        return `<button type="button" class="az-btn small" data-season-copy="${esc(q)}" title="${esc(ac?.length ? `자동완성: ${ac.slice(0, 5).join(' / ')}` : '')}" style="padding:2px 8px">${esc(q)}${badge}</button>`;
+      }).join(' ');
+      return `<div style="border-left:3px solid ${TOPIC_COLOR[cat]};padding:6px 8px;margin-bottom:6px;background:#fafafa;border-radius:4px">` +
+        `<div style="font-size:13px"><b>${esc(it.topic)}</b> · <span class="az-note" style="margin:0">${when}</span></div>` +
+        `<div class="az-note" style="margin:2px 0 4px">${esc(it.tip)}</div><div style="display:flex;flex-wrap:wrap;gap:4px">${chips}</div></div>`;
+    }).join('')).join('') || '<div class="az-note">6주 안에 오는 시즌 주제가 없어요.</div>';
+}
+$('season-out')?.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-season-copy]');
+  if (!b) return;
+  try { await navigator.clipboard.writeText(b.dataset.seasonCopy); setSeasonStatus(`복사했어요: ${b.dataset.seasonCopy}`, 'ok'); }
+  catch (_) { setSeasonStatus('복사 실패 — 직접 선택해 복사하세요.', 'err'); }
+});
+$('season-region')?.addEventListener('input', renderSeason);
+// 자동완성에 뜨는 검색어 = 사람들이 실제로 치는 조합. ●숫자 = 자동완성 개수(많을수록 검색이 있다), ○ = 없음(너무 좁음).
+$('season-ac')?.addEventListener('click', async () => {
+  const btn = $('season-ac');
+  const region = ($('season-region')?.value || '').trim();
+  const qs = [...new Set(upcomingSeasons(new Date(), 6).flatMap((it) => it.keywords.map((k) => region ? `${region} ${k}` : k)))];
+  try {
+    btn.disabled = true;
+    let i = 0;
+    for (const q of qs) {
+      setSeasonStatus(`자동완성 확인 중... ${++i}/${qs.length}`);
+      try { seasonAc[q] = await fetchAutocomplete(q); } catch (_) { seasonAc[q] = []; }
+      renderSeason();
+    }
+    setSeasonStatus('●숫자 = 자동완성에 뜨는 개수(검색하는 사람이 있다는 뜻), ○ = 자동완성 없음(너무 좁을 수 있음). 칩에 마우스를 올리면 자동완성이 보여요.', 'ok');
+  } finally { btn.disabled = false; }
+});
+renderSeason();
+

@@ -84,6 +84,7 @@
       </div>
       <div id="visitor-spark" class="az-note" style="margin-top:8px;"></div>
       <div id="visitor-warn" style="margin-top:8px;"></div>
+      <div id="visitor-weekly" style="margin-top:8px;"></div>
     </div>
 
     <div class="az-card" id="card-rank">
@@ -152,6 +153,64 @@
       </div>
       <ul class="az-list" id="bulk-list" style="margin-top:8px;"></ul>
       <div class="az-note">검색 시점·순위에 따라 달라질 수 있어 참고용입니다. 순위가 아주 낮으면 색인돼 있어도 미노출로 나올 수 있어요. 미노출이 많으면 서치어드바이저로 교차 확인하세요.</div>
+    </div>
+
+    <div class="az-card" id="card-inflow">
+      <h3>🔥 유입 키워드 → 주제 추천</h3>
+      <div class="az-note" style="margin-bottom:8px;">크리에이터 어드바이저의 <b>실제 유입 검색어</b>를 읽어, 어떤 검색어 유형이 유입을 만드는지 분석하고 <b>다음 글 주제·대표 검색어·제목안</b>을 뽑아요. 추측이 아니라 이미 들어오는 검색어를 늘리는 방식이에요.<br>어드바이저 자동 조회는 <a href="https://creator-advisor.naver.com/" target="_blank" rel="noopener">creator-advisor.naver.com</a>에 로그인돼 있어야 해요. 안 되면 어드바이저 "유입분석 → 유입 검색어" 표를 복사해 아래에 붙여넣으세요.</div>
+      <div class="az-row">
+        <label class="az-opt">기간:
+          <select id="inflow-interval" class="az-btn small" style="padding:6px;">
+            <option value="week">최근 7일</option>
+            <option value="month" selected>최근 30일</option>
+          </select>
+        </label>
+        <button id="inflow-fetch" class="az-btn az-btn-primary" type="button">어드바이저에서 가져오기</button>
+        <button id="inflow-paste-toggle" class="az-btn small" type="button">직접 붙여넣기</button>
+      </div>
+      <div id="inflow-paste-box" class="hidden" style="margin-top:6px;">
+        <textarea id="inflow-paste" rows="6" style="width:100%;box-sizing:border-box;font-size:12px;" placeholder="한 줄에 하나 — 예)&#10;마포 맛집 123&#10;합정 쪽갈비 41&#10;세모두부"></textarea>
+        <div class="az-row" style="margin-top:4px;"><button id="inflow-paste-use" class="az-btn small" type="button">이 목록 사용</button></div>
+      </div>
+      <div id="inflow-status" class="status"></div>
+      <div id="inflow-keywords" class="hidden" style="margin-top:8px;"></div>
+      <div id="inflow-wish-row" class="hidden" style="margin-top:8px;">
+        <input id="inflow-wish" type="text" style="width:100%;box-sizing:border-box;" placeholder="(선택) 쓰고 싶은 것·조건 — 예: 이번 주 일산 쪽, 협찬 말고 내돈내산 위주" />
+        <div class="az-row" style="margin-top:6px;">
+          <button id="inflow-ideas" class="az-btn az-btn-primary" type="button">주제 추천 받기</button>
+          <span class="az-note">자동완성으로 상위 검색어 폭을 확인한 뒤 Gemini가 분석해요 (20~40초)</span>
+        </div>
+      </div>
+      <div id="inflow-out" class="hidden" style="margin-top:8px;"></div>
+    </div>
+
+    <div class="az-card" id="card-balance">
+      <h3>🧭 주제·협찬 밸런스 (맛집·뷰티·스터디)</h3>
+      <div class="az-note" style="margin-bottom:8px;">세 축으로 자리 잡으려면 최근 글이 이 셋에 모여 있어야 하고(C-Rank), 협찬은 며칠에 몰리지 않아야 해요. 특정 주에 협찬을 몰아 쓴 발행분이 통째로 누락된 적이 있어요. 축·협찬 판정이 틀리면 목록에서 눌러 고치세요(기억돼요).</div>
+      <div class="az-row">
+        <label class="az-opt">최근 기준:
+          <select id="bal-scope" class="az-btn small" style="padding:6px;">
+            <option value="20">최근 20개</option>
+            <option value="30" selected>최근 30개</option>
+            <option value="50">최근 50개</option>
+          </select>
+        </label>
+        <label class="az-opt"><input id="bal-body" type="checkbox" checked /> 본문까지 읽어 협찬 자동 감지</label>
+        <button id="bal-run" class="az-btn az-btn-primary" type="button" style="margin-left:auto;">점검</button>
+      </div>
+      <div id="bal-status" class="status"></div>
+      <div id="bal-out" class="hidden" style="margin-top:8px;"></div>
+    </div>
+
+    <div class="az-card" id="card-season">
+      <h3>📅 시즌 키워드 캘린더</h3>
+      <div class="az-note" style="margin-bottom:8px;">검색이 몰리기 <b>2~3주 전</b>에 올려야 그 시즌에 순위가 잡혀요. 지금부터 6주 안에 오는 시즌 주제예요. 키워드 앞에 동네(합정·망원 등)를 붙여 쓰세요. 칩을 누르면 복사돼요.</div>
+      <div class="az-row">
+        <input id="season-region" type="text" placeholder="(선택) 동네 — 예: 합정" style="flex:1;min-width:0;" />
+        <button id="season-ac" class="az-btn small" type="button">자동완성으로 검색량 확인</button>
+      </div>
+      <div id="season-status" class="status"></div>
+      <div id="season-out" style="margin-top:8px;"></div>
     </div>
 
     <div class="az-card" id="card-catdash">

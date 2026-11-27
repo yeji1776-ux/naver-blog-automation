@@ -38,6 +38,15 @@ export function scrapeCommentsPageScript(myBlogId = '') {
     function cboxReady() {
       return !!document.querySelector('li.u_cbox_comment');
     }
+    // 댓글이 0개인 글: cbox 래퍼는 떠도 li.u_cbox_comment가 영영 안 생긴다. 로딩과 구별해
+    // 즉시 빈 결과로 끝낸다 — 안 그러면 댓글 없는 글마다 최대 4.8초를 헛기다린다.
+    function cboxLoadedEmpty() {
+      const wrap = document.querySelector('.u_cbox, #cbox_module, .u_cbox_wrap, .area_comment');
+      if (!wrap) return false;
+      const cntEl = document.querySelector('.u_cbox_count, .u_cbox_comment_total, .u_cbox_info_main .u_cbox_count');
+      if (!cntEl) return false;
+      return parseInt((cntEl.textContent || '').replace(/[^\d]/g, ''), 10) === 0;
+    }
     if (!cboxReady()) {
       // 35% 지점으로 점프 — 스크래퍼는 사람 흉내 불필요, 최대한 빠르게
       window.scrollTo({ top: Math.max(400, document.documentElement.scrollHeight * 0.35), behavior: 'instant' });
@@ -49,10 +58,14 @@ export function scrapeCommentsPageScript(myBlogId = '') {
       if (fbtn) { fbtn.click(); }
       for (let i = 0; i < 60; i++) {
         if (cboxReady()) break;
+        if (cboxLoadedEmpty()) { resolve({ ...log, ok: true, comments: [], pages: 0 }); return; }
         await sleep(80);
       }
     }
-    if (!cboxReady()) { resolve({ ...log, ok: false, reason: 'cbox-not-loaded' }); return; }
+    if (!cboxReady()) {
+      if (cboxLoadedEmpty()) { resolve({ ...log, ok: true, comments: [], pages: 0 }); return; }
+      resolve({ ...log, ok: false, reason: 'cbox-not-loaded' }); return;
+    }
 
     // 1) 마지막 페이지 번호
     function getLastPage() {

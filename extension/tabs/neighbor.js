@@ -9,9 +9,12 @@
 import {
   SPEED_PRESETS,
   autoTypeMainCommentPageScript,
+  assertTabOnPost,
   autoTypeAbortPageScript,
+  watchTabOffPost,
   installDialogHookPageScript,
 } from '../lib/auto-type.js';
+import { verifyPostTitle } from '../lib/naver-search.js';
 import {
   getSettings,
   getNeighborStore, setNeighborStore, clearNeighborStore,
@@ -19,11 +22,13 @@ import {
   getBatchPacing,
   subscribeFriendsMatcher,
   addFriend,
+  getVisitVoiceSamples,
+  addVisitVoiceSample,
 } from '../lib/settings.js';
 import { fetchPostBody } from '../lib/naver-scrape.js';
 import { confirmDialog } from '../lib/ui-dialog.js';
 import { generate } from '../lib/gemini.js';
-import { buildVisitComment, buildVisitCommentGeneric } from '../lib/prompts.js';
+import { buildVisitComment, pickGenericVisitComment, polishVisitComment, pickVisitEnding } from '../lib/prompts.js';
 import {
   scrapeNeighborFeedPageScript,
   gotoNeighborFeedPageScript,
@@ -444,18 +449,20 @@ const GEN_LABELS = { custom: '맞춤 댓글', generic: '일반 인사' };
 async function generateForRow(postKey, type = 'custom') {
   const r = rows.get(postKey);
   if (!r || r.generating) return;
-  if (!apiKey) { setStatus('Gemini API 키 미설정', 'err'); return; }
+  // 일반 인사는 고정 문구라 AI가 필요 없다 — 키가 없어도 생성된다.
+  if (!apiKey && type !== 'generic') { setStatus('Gemini API 키 미설정', 'err'); return; }
   r.generating = true;
   const card = els.list.querySelector(`.rp-post[data-postkey="${CSS.escape(postKey)}"]`);
   const btn = card?.querySelector(`.rp-c-gen[data-gtype="${type}"]`);
   if (btn) { btn.disabled = true; btn.textContent = '생성 중...'; }
   try {
-    let p, temperature;
+    let p, temperature, model;
+    let text = '';
+    let ending = 'plain';
     if (type === 'generic') {
-      // 일반 인사: 본문을 읽지 않는다(제목만 참고) — 빠르고 저렴, 방문·안부 인사 위주.
-      // styleHint(내 1인칭 후기 톤)도 넣지 않는다 — 안 한 경험을 지어낼 여지를 없앤다.
-      p = buildVisitCommentGeneric({ postTitle: r.title || '' });
-      temperature = 0.95;   // 복붙 유사도(스팸) 회피용으로 높게.
+      // 일반 인사는 고정 문구 — AI를 부르지 않는다(즉시, 비용 0).
+      // 같은 톤의 변형을 돌려 써 완전 동일 문자열이 연속되지 않게 한다(cbox 도배 감지 회피).
+      text = pickGenericVisitComment();
     } else {
       // brief 이 있으면 그것 + 제목으로 충분 (RSS 본문 fetch 안 함 — 빠름)
       // 더 풍부한 컨텍스트가 필요하면 본문 fetch 시도
@@ -465,10 +472,17 @@ async function generateForRow(postKey, type = 'custom') {
       }
       const excerpt = `## 제목\n${r.title || ''}\n\n## 본문\n${(body || '').slice(0, 1800)}`;
       // styleHint(하레 1인칭 후기 말투 샘플)는 넣지 않는다 — 남의 글에 안 한 경험을 지어내게 만들던 원인.
-      p = buildVisitComment({ postExcerpt: excerpt });
+      // 대신 하레가 남의 글에 실제로 단 댓글(방문자 시점, 답방 탭과 공유)을 말투 샘플로 준다.
+      ending = pickVisitEnding();
+      p = buildVisitComment({ postExcerpt: excerpt, voiceSamples: await getVisitVoiceSamples().catch(() => []), ending });
       temperature = 0.85;
+      // 맞춤 댓글은 본문에서 메인 주제 vs 곁가지를 구분하는 독해가 필요.
+      // flash-lite는 이 구분을 자주 놓쳐(반찬 등 곁가지만 짚음) flash로 올린다.
+      model = 'gemini-2.5-flash';
     }
-    const text = (await generate({ apiKey, model: 'gemini-2.5-flash-lite', system: p.system, user: p.user, temperature })).trim();
+    if (!text) {
+      text = p ? polishVisitComment(await generate({ apiKey, model, system: p.system, user: p.user, temperature, disableThinking: true }), ending) : text;
+    }
     r.draft = text;
     r.edited = '';
     r.draftType = type;
@@ -519,8 +533,51 @@ async function autoCommentOne(postKey, opts = {}) {
   if (!tab?.id) return { ok: false, reason: 'tab-open-fail' };
   runningTabId = tab.id;
   const speedPreset = SPEED_PRESETS[els.speed.value] || SPEED_PRESETS.normal;
-  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant' };
+  const expectLogNo = (link.match(/[?&]logNo=(\d+)/i) || link.match(/blog\.naver\.com\/[^/?#]+\/(\d{6,})/i) || [])[1] || '';
+  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant', expectLogNo: expectLogNo || '' };
+  // ⭐ 타이핑 시작 전 2중 확인 — 엉뚱한 글에 댓글이 달리는 사고 방지.
+  //   (1) 탭 URL: 대상 글이 삭제되면 네이버가 alert 후 /PostList.naver(=최신글 본문 + 댓글창)로 갈아탄다.
+  //   (2) 글 제목: 삭제된 글의 og:title은 글 제목이 아니라 "블로그이름 : 네이버 블로그"로 온다.
+  //       제목까지 대조하면 URL만으로 못 잡는 경우도 걸러진다.
+  //   둘 다 확장 쪽에서 판정한다 — 페이지 스크립트 안에서 하면 allFrames 주입 탓에
+  //   프레임마다 결과가 달라 정상 글을 막는 사고가 난다(2026-09-13 경험).
+  const onPost = await assertTabOnPost(tab.id, expectLogNo || null);
+  if (!onPost.ok) {
+    console.warn('[neighbor] 대상 글 아님(URL) — 등록 중단', onPost);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    return { ok: false, skipped: true, reason: 'post-deleted', detail: onPost };
+  }
+  const titleCheck = await verifyPostTitle({
+    blogId: link.match(/blog\.naver\.com\/([^/?#]+)\//)?.[1] || r.blogId,
+    logNo: expectLogNo || null,
+    expectTitle: r.title || '',
+  });
+  if (!titleCheck.ok) {
+    console.warn('[neighbor] 대상 글 아님(제목) — 등록 중단', titleCheck);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    return {
+      ok: false, skipped: true,
+      reason: titleCheck.reason === 'title-mismatch' ? 'title-mismatch' : 'post-deleted',
+      detail: titleCheck,
+    };
+  }
+
+  // 삭제된 글은 alert('게시물이 삭제되었거나…')가 떠 있는 동안 리다이렉트가 미뤄진다.
+  // 하레가 "확인"을 누르면 그때 최신글(/PostList.naver)로 갈아타므로, 탭이 대상 글을
+  // 벗어나는 순간을 감시해 타이핑을 끊는다(엉뚱한 새 글에 댓글 다는 사고 방지).
+  const watch = watchTabOffPost(tab.id, expectLogNo || null, () => {
+    chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true }, func: autoTypeAbortPageScript,
+    }).catch(() => {});
+  });
+
   try {
+    if (watch.left()) {
+      console.warn('[auto] 대상 글 이탈 — 등록 중단', watch.left());
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: watch.left() };
+    }
     try {
       await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: true },
@@ -533,6 +590,17 @@ async function autoCommentOne(postKey, opts = {}) {
       func: autoTypeMainCommentPageScript,
       args: [text, cfg],
     });
+    if (watch.left()) {
+      console.warn('[auto] 타이핑 중 대상 글 이탈 — 등록 중단', watch.left());
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: watch.left() };
+    }
+    // 댓글창 프레임이 대상 글이 아니었다(삭제 글 → 최신글로 갈아탐) — 등록 안 하고 다음으로.
+    const offFrame = results.find(x => x.result?.offPost);
+    if (offFrame) {
+      console.warn('[auto] 댓글창 프레임이 대상 글 아님 — 등록 중단', offFrame.result);
+      r.skippedAt = Date.now(); r.skipReason = '대상 글 삭제됨'; r.lastReason = null; persistSoon();
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: offFrame.result };
+    }
     const ok = results.find(x => x.result?.ok);
     const limited = results.find(x => x.result?.limited);
     if (limited) {
@@ -552,6 +620,9 @@ async function autoCommentOne(postKey, opts = {}) {
       r.skippedAt = null;
       r.skipReason = null;
       persistSoon();
+      // 고쳐서 등록한 댓글 = 하레 말투 → 샘플에 쌓는다(답방 탭과 공유).
+      const ed = String(r.edited || '').trim();
+      if (ed && ed !== String(r.draft || '').trim()) addVisitVoiceSample({ title: r.title, text: ed }).catch(() => {});
       return { ok: true };
     }
     // 이미 이 글에 내 댓글이 있으면 등록하지 않고 건너뜀.
@@ -579,6 +650,7 @@ async function autoCommentOne(postKey, opts = {}) {
     persistSoon();
     return { ok: false, reason: e.message };
   } finally {
+    watch.stop();
     // 배치 모드면 다음 글로 넘어가기 전에 탭 닫기 (안 그러면 탭이 계속 쌓임).
     // 단일 실행은 사용자가 결과 확인할 수 있게 유지.
     if (opts.closeTab && tab?.id) { try { await chrome.tabs.remove(tab.id); } catch (_) {} }

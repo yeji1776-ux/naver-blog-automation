@@ -21,9 +21,45 @@ async function fetchWithTimeout(url, opts, timeoutMs) {
   }
 }
 
-export async function generate({ apiKey, system, user, model, temperature = 0.8, jsonMode = false, disableThinking = false, maxOutputTokens }) {
+// ── 사용량 기록 ──────────────────────────────────────────────
+// 응답의 usageMetadata(입력·출력·thinking 토큰)를 날짜×기능×모델별로 쌓는다.
+// 기능 이름은 호출한 파일(tabs/draft.js → draft)에서 뽑는다 — 호출부 29곳을 안 고치려고.
+// thinking 토큰은 출력 단가로 과금된다(2.5 flash). 설정 페이지에서 예상 비용으로 보여준다.
+export const USAGE_KEY = 'gemini_usage_v1';
+function callerLabel() {
+  const st = String(new Error().stack || '').split('\n');
+  for (const line of st) {
+    const m = line.match(/\/(tabs|options|sidepanel|bridge|lib)\/([\w-]+)\.js/);
+    if (m && m[2] !== 'gemini') return m[2];
+  }
+  return 'etc';
+}
+let usageQueue = Promise.resolve();
+function recordUsage(label, model, u) {
+  if (!u) return;
+  usageQueue = usageQueue.then(async () => {
+    try {
+      const d = new Date();
+      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const all = (await chrome.storage.local.get(USAGE_KEY))[USAGE_KEY] || {};
+      const k = `${label}|${model}`;
+      const row = (all[day] ||= {})[k] ||= { calls: 0, in: 0, out: 0, think: 0 };
+      row.calls += 1;
+      row.in += u.promptTokenCount || 0;
+      row.out += u.candidatesTokenCount || 0;
+      row.think += u.thoughtsTokenCount || 0;
+      // 최근 31일만 보관
+      for (const old of Object.keys(all).sort().slice(0, -31)) delete all[old];
+      await chrome.storage.local.set({ [USAGE_KEY]: all });
+    } catch (_) {}
+  });
+}
+
+// images: [{ mimeType, data(base64) }] — 멀티모달 입력(이미지·오디오). mediaFirst: 미디어를 텍스트 앞에 (오디오 받아쓰기 권장 순서).
+export async function generate({ apiKey, system, user, model, temperature = 0.8, jsonMode = false, disableThinking = false, maxOutputTokens, images, mediaFirst = false }) {
   if (!apiKey) throw new Error('Gemini API 키가 없습니다');
   const models = model ? [model, ...MODEL_FALLBACKS.filter(m => m !== model)] : [...MODEL_FALLBACKS];
+  const label = callerLabel();
   const baseGenConfig = { temperature };
   if (jsonMode) baseGenConfig.responseMimeType = 'application/json';
   if (maxOutputTokens) baseGenConfig.maxOutputTokens = maxOutputTokens;
@@ -35,9 +71,12 @@ export async function generate({ apiKey, system, user, model, temperature = 0.8,
     if (disableThinking && /2\.5/.test(m)) g.thinkingConfig = { thinkingBudget: 0 };
     return g;
   };
+  const imgParts = (Array.isArray(images) ? images : [])
+    .filter(im => im && im.data)
+    .map(im => ({ inline_data: { mime_type: im.mimeType || 'image/jpeg', data: im.data } }));
   const bodyFor = (m) => ({
     systemInstruction: system ? { parts: [{ text: system }] } : undefined,
-    contents: [{ role: 'user', parts: [{ text: user }] }],
+    contents: [{ role: 'user', parts: mediaFirst ? [...imgParts, { text: user }] : [{ text: user }, ...imgParts] }],
     generationConfig: genConfigFor(m),
   });
 
@@ -53,6 +92,7 @@ export async function generate({ apiKey, system, user, model, temperature = 0.8,
         }, REQUEST_TIMEOUT_MS);
         if (res.ok) {
           const data = await res.json();
+          recordUsage(label, m, data?.usageMetadata);
           const cand = data?.candidates?.[0];
           const text = cand?.content?.parts?.map(p => p.text).filter(Boolean).join('\n');
           if (text) return text.trim();

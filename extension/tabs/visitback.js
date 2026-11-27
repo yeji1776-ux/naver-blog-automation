@@ -7,9 +7,12 @@
 import {
   SPEED_PRESETS,
   autoTypeMainCommentPageScript,
+  assertTabOnPost,
+  watchTabOffPost,
   autoTypeAbortPageScript,
   installDialogHookPageScript,
 } from '../lib/auto-type.js';
+import { verifyPostTitle } from '../lib/naver-search.js';
 import {
   getSettings,
   getReplyStore,
@@ -19,11 +22,15 @@ import {
   subscribeFriendsMatcher,
   addFriend,
   getBatchPacing,
+  getVisitVoiceSamples,
+  setVisitVoiceSamples,
+  addVisitVoiceSample,
+  DEFAULT_VISIT_VOICE,
 } from '../lib/settings.js';
 import { fetchRecentPosts, fetchPostBody } from '../lib/naver-scrape.js';
 import { confirmDialog } from '../lib/ui-dialog.js';
 import { generate } from '../lib/gemini.js';
-import { buildVisitComment, buildVisitCommentGeneric } from '../lib/prompts.js';
+import { buildVisitComment, pickGenericVisitComment, polishVisitComment, pickVisitEnding } from '../lib/prompts.js';
 import { scrapeCommentsPageScript } from '../lib/comment-scrape.js';
 
 const $ = (id) => document.getElementById(id);
@@ -73,7 +80,50 @@ let runningTabId = null;
 let saveTimer = null;
 let lastScanAt = 0;   // 이번 세션 마지막 조회 시각 — 시각 미상이어도 방금 스캔한 사람은 안 숨기려고 사용.
 
+// 생성된 댓글을 하레가 고쳐서 등록했으면, 고친 최종본이 하레 말투다 → 샘플에 쌓는다.
+function learnVoiceFromEdit(title, draft, edited) {
+  const e = String(edited || '').trim();
+  if (!e || e === String(draft || '').trim()) return;
+  addVisitVoiceSample({ title, text: e }).then(renderVoiceSamples).catch(() => {});
+}
+
+// ─── 내 댓글 말투 샘플 패널 ───
+async function renderVoiceSamples() {
+  const box = $('vb-voice-list');
+  if (!box) return;
+  const list = await getVisitVoiceSamples();
+  const cnt = $('vb-voice-count');
+  if (cnt) cnt.textContent = `(${list.length})`;
+  box.innerHTML = list.map((x, i) => `
+    <li style="display:flex;gap:6px;align-items:flex-start;padding:3px 0;border-bottom:1px solid #f4f4f5;">
+      <span style="flex:1;min-width:0;"><span style="color:#a1a1aa;font-size:11px;">${escapeHtml(x.title || '')}</span><br>${escapeHtml(x.text)}</span>
+      <button type="button" class="vb-voice-del" data-idx="${i}" style="border:none;background:none;color:#a1a1aa;cursor:pointer;">×</button>
+    </li>`).join('');
+}
+$('vb-voice-list')?.addEventListener('click', async (e) => {
+  const b = e.target.closest('.vb-voice-del');
+  if (!b) return;
+  const list = await getVisitVoiceSamples();
+  list.splice(Number(b.dataset.idx), 1);
+  await setVisitVoiceSamples(list);
+  renderVoiceSamples();
+});
+$('vb-voice-add')?.addEventListener('click', async () => {
+  const inp = $('vb-voice-new');
+  const t = (inp?.value || '').trim();
+  if (!t) return;
+  await addVisitVoiceSample({ title: '직접 추가', text: t });
+  inp.value = '';
+  renderVoiceSamples();
+});
+$('vb-voice-reset')?.addEventListener('click', async () => {
+  if (!(await confirmDialog('말투 샘플을 처음 6개로 되돌릴까요? (쌓인 샘플은 지워져요)', { danger: true, okText: '되돌리기' }))) return;
+  await setVisitVoiceSamples(DEFAULT_VISIT_VOICE.map(x => ({ ...x, at: 0 })));
+  renderVoiceSamples();
+});
+
 (async function init() {
+  renderVoiceSamples();
   const s = await getSettings();
   myBlogId = s.myBlogId || '';
   apiKey = s.apiKey || '';
@@ -143,6 +193,7 @@ async function persistNow() {
       draft: r.draft || '', edited: r.edited || '',
       submittedAt: r.submittedAt || null,
       submittedText: r.submittedText || null,
+      submittedTextIsActual: r.submittedTextIsActual || false,  // 저장된 답방 텍스트가 실제 전송본인지
       answeredLink: r.answeredLink || null,
       answeredLogNo: r.answeredLogNo || null,     // 내가 답방 댓글 단 글의 logNo(견고한 완료 판정)
       attemptedAt: r.attemptedAt || null,
@@ -383,15 +434,16 @@ async function scrapeCommentsInTab(tabId, logNo) {
   try {
     await new Promise(r => chrome.tabs.update(tabId, { url }, () => r()));
     await waitTabComplete(tabId, logNo);
-    // cbox는 보이게 된 뒤에도 렌더에 시간이 걸린다 — ok가 나올 때까지 몇 번 재시도.
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await new Promise(r => setTimeout(r, attempt === 0 ? 900 : 700));
+    // 렌더 지연(cbox가 늦게 뜸)은 스크립트 내부 폴링이 처리하므로 여기서 미리 길게 대기하지 않는다.
+    // (과거 900ms 선대기 제거 — 글마다 ~1초 절약.) 재시도는 프레임 준비 안 됐을 때만 짧게.
+    for (let attempt = 0; attempt < 3; attempt++) {
       const results = await chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
         func: scrapeCommentsPageScript,
-      });
-      const ok = results.find(r => r.result?.ok);
+      }).catch(() => null);
+      const ok = results?.find(r => r.result?.ok);
       if (ok) return ok.result.comments || [];
+      await new Promise(r => setTimeout(r, 300));
     }
     return [];
   } catch (e) {
@@ -485,6 +537,7 @@ async function enrichAndMerge(fresh) {
       draftType: draftValid ? (old?.draftType || 'custom') : null,
       submittedAt: old?.submittedAt || null,
       submittedText: old?.submittedText || null,
+      submittedTextIsActual: old?.submittedTextIsActual || false,
       answeredLink: old?.answeredLink || null,
       answeredLogNo: old?.answeredLogNo || null,
       attemptedAt: old?.attemptedAt || null,
@@ -561,16 +614,44 @@ function passesCutoff(r) {
   return !!(lastScanAt && r.lastSeenAt === lastScanAt);
 }
 
+// 자동 답방이 "이 최신글엔 못 감"으로 넘어간 사유 — 다른 글로 답방 갈 후보.
+const AUTO_SKIP_REASONS = ['이미 내 댓글 있음', '이미 답방한 글', '댓글창 없음'];
+function isSkipped(r) {
+  return !!r.skippedAt && AUTO_SKIP_REASONS.includes(r.skipReason);
+}
+
 function visibleRows() {
   const all = Array.from(rows.values());
   // 제외된 commenter는 '제외됨' 필터에서만 보임. 그 외 필터는 모두 가림.
   if (currentFilter === 'excluded')   return all.filter(r => r.excludedAt);
+  // '건너뜀' = 이미 내 댓글이 있어 최신글 답방을 못 간 사람. 다른 글로 돌리라고 모아 보여줌.
+  //   (컷오프와 무관하게 전부 — 예전에 넘어간 사람도 찾아 다른 글 답방 가려는 목적)
+  if (currentFilter === 'skipped')    return all.filter(r => !r.excludedAt && isSkipped(r));
   const active = all.filter(r => !r.excludedAt && passesCutoff(r));
   // '완료' = 오늘 처리됨 또는 현재 최신글에 이미 답방함 / '미완료' = 그 외
   if (currentFilter === 'complete')   return active.filter(r => isHandledToday(r) || isLatestAnswered(r));
   // 미완료/전체에는 답방 경과일 서브필터(미답방·어제·2일+) 적용.
   if (currentFilter === 'incomplete') return active.filter(r => !isHandledToday(r) && !isLatestAnswered(r) && matchRecency(r));
   return active.filter(matchRecency);
+}
+
+// 댓글 단 시각 오래된순 정렬 — 먼저 댓글 단 이웃이 위로(오래된 댓글부터 답방). 시각 미상은 맨 뒤.
+function byCommentAtAsc(a, b) {
+  const ta = a.lastCommentAt, tb = b.lastCommentAt;
+  if (ta == null && tb == null) return (a.userName || '').localeCompare(b.userName || '');
+  if (ta == null) return 1;   // 시각 미상은 뒤로
+  if (tb == null) return -1;
+  if (ta !== tb) return ta - tb;
+  return (a.userName || '').localeCompare(b.userName || '');
+}
+
+// 화면에 보이는 순서 그대로(지인 먼저 → 각 그룹 오래된순)의 행 배열.
+// render()와 배치(생성·자동답방)가 같은 순서를 쓰게 해서 화면 번호와 실행 순서를 일치시킨다.
+function orderedRows() {
+  const list = visibleRows();
+  const friends = list.filter(r => friendsMatcher.match({ blogId: r.blogId, nickname: r.userName })).sort(byCommentAtAsc);
+  const others  = list.filter(r => !friendsMatcher.match({ blogId: r.blogId, nickname: r.userName })).sort(byCommentAtAsc);
+  return [...friends, ...others];
 }
 
 // 서브필터 칩에 미완료(actionable) 항목 개수를 표시.
@@ -608,11 +689,25 @@ function render() {
     updateSelCount();
     return;
   }
-  // 지인/일반 분리 — 지인 카드는 위쪽 섹션으로
-  const friends = list.filter(r => friendsMatcher.match({ blogId: r.blogId, nickname: r.userName }));
-  const others = list.filter(r => !friendsMatcher.match({ blogId: r.blogId, nickname: r.userName }));
+  // '완료만'은 답방 우선순위(지인 먼저)가 의미 없고 "언제 댓글 달았나"를 보는 화면이라,
+  // 그룹 나누지 않고 순수하게 댓글 단 시각순(오래된 먼저) 한 줄로 배치한다.
+  // 그 외 필터는 지인/일반 분리 — 지인 카드는 위쪽 섹션으로. 각 그룹 안에서 오래된 댓글 먼저.
+  const chronologicalOnly = currentFilter === 'complete';
+  const friends = chronologicalOnly ? []
+    : list.filter(r => friendsMatcher.match({ blogId: r.blogId, nickname: r.userName })).sort(byCommentAtAsc);
+  const others = (chronologicalOnly ? list.slice()
+    : list.filter(r => !friendsMatcher.match({ blogId: r.blogId, nickname: r.userName }))).sort(byCommentAtAsc);
 
   const frag = document.createDocumentFragment();
+
+  // '건너뜀' 필터 상단 — 전원을 한 번에 다른 글로 돌리는 일괄 버튼.
+  if (currentFilter === 'skipped' && list.length) {
+    const bar = document.createElement('div');
+    bar.style.cssText = 'display:flex; align-items:center; gap:10px; padding:8px 10px; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; margin-bottom:4px;';
+    bar.innerHTML = `<span style="font-size:12px; color:#92400e;">이미 내 댓글이 있어 최신글엔 못 간 <b>${list.length}명</b> — 한 번에 다른 글로 돌릴 수 있어요.</span>
+      <button id="vb-rotate-all" type="button" class="primary" style="margin-left:auto;">전체 다른 글 찾기</button>`;
+    frag.appendChild(bar);
+  }
 
   const sectionHeader = (label, color) => {
     const h = document.createElement('div');
@@ -643,9 +738,14 @@ function render() {
     card.dataset.blogid = r.blogId;
     const text = r.edited || r.draft || '';
     const latest = r.latestPost;
-    const latestCell = latest?.link
-      ? `<a href="${escapeHtml(latest.link)}" target="_blank" class="rp-title">${escapeHtml(latest.title || '(제목 없음)')}</a>`
-      : `<span style="color:#a1a1aa">최신글 RSS 없음</span>`;
+    // 답방 대상 글 제목 — 머리줄에 끼면 항상 잘려서, 아래 전용 줄에 full-width로 뺀다.
+    const targetRow = `
+      <div class="rp-target-post">
+        <span class="rp-target-label">답방 글</span>
+        ${latest?.link
+          ? `<a href="${escapeHtml(latest.link)}" target="_blank" class="rp-target-title">${escapeHtml(latest.title || '(제목 없음)')}</a>`
+          : `<span class="rp-target-none">최신글 RSS 없음</span>`}
+      </div>`;
     let tag = '';
     if (excluded) {
       tag = `<span class="rp-tag" style="background:#fef2f2;color:#b91c1c">제외됨</span>`;
@@ -694,17 +794,20 @@ function render() {
         <span style="color:#71717a; font-size:11px;">@${escapeHtml(r.blogId)}</span>
         ${friendBadge}
         ${newBadge}
-        ${latestCell}
         <div class="rp-meta">
           ${tag}
           ${commentTimeCell}
           <span style="color:#a1a1aa" title="${srcTitleAttr}">${srcLabel}${r.submittedCount ? ` · 답글 ${r.submittedCount}` : ''}</span>
         </div>
       </div>
+      ${targetRow}
       ${submittedToday ? `
         <div class="rp-c-submitted-block">
-          <div class="rp-c-submitted-label">→ 내가 단 답방 댓글 (${escapeHtml(new Date(r.submittedAt).toLocaleString('ko-KR'))})</div>
+          <div class="rp-c-submitted-label">→ ${r.submittedTextIsActual ? '실제로 전송된 답방 댓글' : '내가 보낸 답방 댓글 · 초안 기준'} (${escapeHtml(new Date(r.submittedAt).toLocaleString('ko-KR'))})</div>
           <div class="rp-c-submitted-text">${escapeHtml(r.submittedText || '')}</div>
+          <div class="rp-c-actions" style="margin-top:8px;">
+            ${(r.answeredLink || latest?.link) ? `<a class="rp-c-link" target="_blank" href="${escapeHtml(stripCdata(r.answeredLink || latest.link))}" title="실제로 등록된 댓글을 네이버에서 직접 확인하세요 (위 내용은 보내려던 초안이라 타이핑이 깨졌어도 그대로 보임)">네이버에서 실제 댓글 확인 ↗</a>` : ''}
+          </div>
         </div>
       ` : excluded ? `
         <div class="rp-c-actions" style="margin-top:8px;">
@@ -713,8 +816,8 @@ function render() {
         </div>
       ` : latestAnswered ? `
         <div class="rp-c-submitted-block">
-          <div class="rp-c-submitted-label">→ 이 최신글엔 이미 답방함${r.submittedAt ? ` (${escapeHtml(daysAgoLabel(r.submittedAt))})` : ''} · 새 글 올라오면 다시 대상이 됩니다</div>
-          ${r.submittedText ? `<div class="rp-c-submitted-text">${escapeHtml(r.submittedText)}</div>` : ''}
+          <div class="rp-c-submitted-label">→ 이 최신글엔 이미 답방함 · 내가 단 시각: ${r.submittedAt ? `${escapeHtml(new Date(r.submittedAt).toLocaleString('ko-KR'))} (${escapeHtml(daysAgoLabel(r.submittedAt))})` : '기록 없음'} · 새 글 올라오면 다시 대상이 됩니다</div>
+          ${r.submittedText ? `<div style="font-size:10px;color:#a1a1aa;margin-top:4px;">${r.submittedTextIsActual ? '실제로 전송된 댓글' : '초안 기준(실제 전송 내용은 아래 글에서 확인)'}</div><div class="rp-c-submitted-text">${escapeHtml(r.submittedText)}</div>` : ''}
           <div class="rp-c-actions" style="margin-top:8px;">
             <button class="rp-c-next-post" type="button" title="이 블로거의 다른 글로 바꿔서 답방">다른 글 찾기</button>
             ${latest?.link ? `<a class="rp-c-link" target="_blank" href="${escapeHtml(latest.link)}">글 열기</a>` : ''}
@@ -741,6 +844,7 @@ function render() {
   }
   els.list.innerHTML = '';
   els.list.appendChild(frag);
+  els.list.querySelector('#vb-rotate-all')?.addEventListener('click', rotateAllSkipped);
   updateSelCount();
 }
 
@@ -760,37 +864,49 @@ function updateSelCount() {
 }
 
 // ─── 다른 글 찾기: 블로거의 RSS에서 다음 글로 순환 ───
+// 한 명(row)을 다음 글로 돌리는 순수 로직 — UI(render/status) 없이 상태만 바꿈. bulk에서도 재사용.
+// 성공하면 true, RSS에서 글을 못 가져오면 false.
+async function rotateRowCore(r) {
+  // 캐시가 충분치 않으면 한 번 더 RSS 받아옴 (최근 10개)
+  if (!Array.isArray(r.recentPosts) || r.recentPosts.length < 2) {
+    const posts = await fetchRecentPosts(r.blogId, 10);
+    const slim = (posts || [])
+      .filter(p => p?.logNo)
+      .map(p => ({ logNo: p.logNo, title: p.title, link: p.link }));
+    if (!slim.length) return false;
+    r.recentPosts = slim;
+    // 현재 latestPost 가 목록에 있으면 그 위치를 idx로 잡아 다음부터 시작
+    const curIdx = r.latestPost?.logNo
+      ? slim.findIndex(p => String(p.logNo) === String(r.latestPost.logNo))
+      : -1;
+    r.latestPostIdx = curIdx >= 0 ? curIdx : 0;
+  }
+  const nextIdx = ((r.latestPostIdx || 0) + 1) % r.recentPosts.length;
+  r.latestPostIdx = nextIdx;
+  r.latestPost = r.recentPosts[nextIdx];
+  // 글이 바뀌었으니 기존 초안 폐기
+  r.draft = '';
+  r.edited = '';
+  r.draftForLogNo = null;
+  r.lastReason = null;
+  // 다른 글로 돌렸으니 "건너뜀(이미 내 댓글 있음)" 상태 해제 — 새 글은 답방 대상.
+  r.skippedAt = null;
+  r.skipReason = null;
+  return true;
+}
+
 async function rotateToNextPost(blogId, btn) {
   const r = rows.get(blogId);
   if (!r) return;
   const origLabel = btn?.textContent;
   if (btn) { btn.disabled = true; btn.textContent = '가져오는 중...'; }
   try {
-    // 캐시가 충분치 않으면 한 번 더 RSS 받아옴 (최근 10개)
-    if (!Array.isArray(r.recentPosts) || r.recentPosts.length < 2) {
-      const posts = await fetchRecentPosts(r.blogId, 10);
-      const slim = (posts || [])
-        .filter(p => p?.logNo)
-        .map(p => ({ logNo: p.logNo, title: p.title, link: p.link }));
-      if (!slim.length) {
-        setStatus(`${r.userName || blogId}: RSS에서 글을 못 가져옴`, 'err');
-        return;
-      }
-      r.recentPosts = slim;
-      // 현재 latestPost 가 목록에 있으면 그 위치를 idx로 잡아 다음부터 시작
-      const curIdx = r.latestPost?.logNo
-        ? slim.findIndex(p => String(p.logNo) === String(r.latestPost.logNo))
-        : -1;
-      r.latestPostIdx = curIdx >= 0 ? curIdx : 0;
+    const ok = await rotateRowCore(r);
+    if (!ok) {
+      setStatus(`${r.userName || blogId}: RSS에서 글을 못 가져옴`, 'err');
+      if (btn) { btn.disabled = false; btn.textContent = origLabel || '다른 글 찾기'; }
+      return;
     }
-    const nextIdx = ((r.latestPostIdx || 0) + 1) % r.recentPosts.length;
-    r.latestPostIdx = nextIdx;
-    r.latestPost = r.recentPosts[nextIdx];
-    // 글이 바뀌었으니 기존 초안 폐기
-    r.draft = '';
-    r.edited = '';
-    r.draftForLogNo = null;
-    r.lastReason = null;
     persistSoon();
     render();
     setStatus(`다른 글로 변경 — ${r.userName || blogId}: "${(r.latestPost.title || '').slice(0, 30)}"`, 'ok');
@@ -800,31 +916,57 @@ async function rotateToNextPost(blogId, btn) {
   }
 }
 
+// 건너뜀(이미 내 댓글 있음) 사람 전원을 한 번에 다음 글로 돌림 — 각자 미완료 답방 대상으로 재등장.
+async function rotateAllSkipped() {
+  const targets = Array.from(rows.values()).filter(r => !r.excludedAt && isSkipped(r));
+  if (!targets.length) { setStatus('건너뜀 대상이 없습니다', ''); return; }
+  const btn = els.list.querySelector('#vb-rotate-all');
+  if (btn) { btn.disabled = true; btn.textContent = '다른 글 찾는 중...'; }
+  let done = 0, fail = 0;
+  await withConcurrency(targets, 5, async (r) => {
+    try { (await rotateRowCore(r)) ? done++ : fail++; }
+    catch (_) { fail++; }
+    setStatus(`다른 글 찾는 중... (${done + fail}/${targets.length})`);
+  });
+  persistSoon();
+  render();
+  setStatus(`전체 다른 글로 변경 — ${done}명 완료${fail ? ` · 실패 ${fail}` : ''} · '미완료만'에서 답방하세요`, 'ok');
+}
+
 // ─── Gemini 댓글 생성 ───
 // type: 'custom' = 글 본문을 읽고 맞춤 공감 댓글 / 'generic' = 본문 안 읽고 일반 방문·안부 인사.
 const GEN_LABELS = { custom: '맞춤 댓글', generic: '일반 인사' };
 async function generateForRow(blogId, type = 'custom') {
   const r = rows.get(blogId);
   if (!r || r.generating || !r.latestPost) return;
-  if (!apiKey) { setStatus('Gemini API 키 미설정', 'err'); return; }
+  // 일반 인사는 고정 문구라 AI가 필요 없다 — 키가 없어도 생성된다.
+  if (!apiKey && type !== 'generic') { setStatus('Gemini API 키 미설정', 'err'); return; }
   r.generating = true;
   const card = els.list.querySelector(`.rp-post[data-blogid="${CSS.escape(blogId)}"]`);
   const btn = card?.querySelector(`.rp-c-gen[data-gtype="${type}"]`);
   if (btn) { btn.disabled = true; btn.textContent = '생성 중...'; }
   try {
-    let p;
+    let p = null;
+    let text = '';
+    let ending = 'plain';
     if (type === 'generic') {
-      // 일반 답방: 본문을 읽지 않는다(제목만 참고) — 빠르고 저렴, 방문·안부 인사 위주.
-      p = buildVisitCommentGeneric({ postTitle: r.latestPost.title || '' });
+      // 일반 답방은 고정 인사 — AI를 부르지 않는다(즉시, 비용 0).
+      // 완전 동일 문자열이 연속되지 않게 같은 톤의 변형을 돌려 쓴다.
+      text = pickGenericVisitComment();
     } else {
       const body = await fetchPostBody(r.blogId, r.latestPost.logNo).catch(() => '');
       const excerpt = `## 제목\n${r.latestPost.title || ''}\n\n## 본문\n${(body || '').slice(0, 1800)}`;
       // styleHint(내 블로그 글 = 1인칭 맛집 후기)는 일부러 넣지 않는다.
       // 방문 댓글은 "남의 글을 읽은 방문자" 입장인데, 내 1인칭 경험담 톤을 샘플로 주면
       // 모델이 "저도 가봤어요/먹어봤어요"처럼 안 한 경험을 지어낸다.
-      p = buildVisitComment({ postExcerpt: excerpt });
+      // 대신 하레가 남의 글에 실제로 단 댓글(방문자 시점)을 말투 샘플로 준다.
+      ending = pickVisitEnding();
+      p = buildVisitComment({ postExcerpt: excerpt, voiceSamples: await getVisitVoiceSamples().catch(() => []), ending });
     }
-    const text = (await generate({ apiKey, model: 'gemini-2.5-flash-lite', system: p.system, user: p.user, temperature: type === 'generic' ? 0.95 : 0.85 })).trim();
+    if (!text) {
+      // flash-lite는 샘플 문장을 주제와 상관없이 베끼는 일이 잦아(다운펌 글에 "마시고 싶다") 이웃 새글 탭처럼 flash를 쓴다.
+      text = polishVisitComment(await generate({ apiKey, model: 'gemini-2.5-flash', system: p.system, user: p.user, temperature: 0.85, disableThinking: true }), ending);
+    }
     r.draft = text;
     r.edited = '';
     r.draftForLogNo = r.latestPost.logNo;   // 이 초안이 어느 글 기준인지 기록 — 글 바뀌면 폐기 근거.
@@ -863,6 +1005,43 @@ async function openPostTab(url) {
   });
 }
 
+// executeScript가 "Frame with ID 0 was removed" 등으로 던지는 건, 답방 글 페이지가
+// (blog.naver.com PostView 프레임 스왑·리다이렉트로) 주입 도중 갈아엎여서다. 실제 실패가
+// 아니라 타이밍 문제 → 탭이 다시 안정될 때까지 기다렸다 재시도한다.
+const TRANSIENT_INJECT_RE = /Frame with ID .* was removed|frame was removed|No frame with (?:id|ID)|No tab with id|tab was closed|Cannot access|Tabs cannot be edited|Receiving end does not exist|Target closed/i;
+async function execTypeWithRetry(tabId, text, cfg, tries = 3, watch = null) {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    // 삭제 alert의 "확인"을 누르면 탭이 최신글로 갈아탄다. 그 상태로 재시도하면
+    // 엉뚱한 글에 댓글이 달리므로, 매 시도 전에 대상 글 위인지 다시 본다.
+    const off = watch?.left?.() || (await assertTabOnPost(tabId, watch?.expectLogNo).then(v => v.ok ? null : v));
+    if (off) return { offPost: off };
+    if (i > 0) {
+      // 프레임 재로딩 대기 — complete 될 때까지(최대 15s) 기다렸다 살짝 더.
+      await waitTabComplete(tabId).catch(() => {});
+      await new Promise(res => setTimeout(res, 1200));
+    }
+    try {
+      // 프레임이 새로 로드되면 훅도 날아가므로 매 시도마다 재주입(실패 무시).
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId, allFrames: true }, world: 'MAIN', func: installDialogHookPageScript,
+        });
+      } catch (_) {}
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true }, func: autoTypeMainCommentPageScript, args: [text, cfg],
+      });
+      const offAfter = watch?.left?.();
+      if (offAfter) return { offPost: offAfter, results };
+      return { results };
+    } catch (e) {
+      lastErr = e;
+      if (!TRANSIENT_INJECT_RE.test(String(e?.message || e)) || i === tries - 1) throw e;
+    }
+  }
+  throw lastErr;
+}
+
 async function autoVisitOne(blogId, opts = {}) {
   const r = rows.get(blogId);
   if (!r || !r.latestPost) return { ok: false, reason: 'no-latest' };
@@ -870,7 +1049,10 @@ async function autoVisitOne(blogId, opts = {}) {
   if (!text) return { ok: false, reason: 'no-draft' };
 
   const cleanLink = String(r.latestPost.link || '').replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '').trim();
-  const curLogNo = r.latestPost.logNo;
+  // logNo가 비면 삭제 검사(URL·제목)가 통째로 생략돼 엉뚱한 글에 댓글이 달린다 → 링크에서 뽑아 보강.
+  const curLogNo = r.latestPost.logNo
+    || (cleanLink.match(/[?&]logNo=(\d+)/i) || cleanLink.match(/blog\.naver\.com\/[^/?#]+\/(\d{6,})/i) || [])[1]
+    || '';
   // ⭐ 최종 안전장치: 초안이 다른 글(logNo) 기준인데 최신글이 바뀐 경우 — 절대 그대로 등록하지 않는다.
   //    (조회 사이 새 글 발행 등으로 초안↔최신글이 어긋난 상태. 글과 안 맞는 답방 사고 방지.)
   if (r.draftForLogNo && curLogNo && String(r.draftForLogNo) !== String(curLogNo)) {
@@ -895,25 +1077,82 @@ async function autoVisitOne(blogId, opts = {}) {
   if (!tab?.id) return { ok: false, reason: 'tab-open-fail' };
   runningTabId = tab.id;
   const speedPreset = SPEED_PRESETS[els.speed.value] || SPEED_PRESETS.normal;
-  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant' };
+  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant', expectLogNo: curLogNo || '' };
+  // ⭐ 타이핑 시작 전 2중 확인 — 엉뚱한 글에 댓글이 달리는 사고 방지.
+  //   (1) 탭 URL: 대상 글이 삭제되면 네이버가 alert 후 /PostList.naver(=최신글 본문 + 댓글창)로 갈아탄다.
+  //   (2) 글 제목: 삭제된 글의 og:title은 글 제목이 아니라 "블로그이름 : 네이버 블로그"로 온다.
+  //       제목까지 대조하면 URL만으로 못 잡는 경우도 걸러진다.
+  //   둘 다 확장 쪽에서 판정한다 — 페이지 스크립트 안에서 하면 allFrames 주입 탓에
+  //   프레임마다 결과가 달라 정상 글을 막는 사고가 난다(2026-09-13 경험).
+  const onPost = await assertTabOnPost(tab.id, curLogNo || null);
+  if (!onPost.ok) {
+    console.warn('[visitback] 대상 글 아님(URL) — 등록 중단', onPost);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    // 왜 막혔는지 카드에 남긴다 — 오탐이면 URL을 보고 바로 알 수 있게.
+    r.skippedAt = Date.now();
+    r.skipReason = `대상 글 아님(${onPost.reason}) — ${String(onPost.url || '').slice(0, 90)}`;
+    r.lastReason = null;
+    persistSoon();
+    return { ok: false, skipped: true, reason: 'post-deleted', detail: onPost };
+  }
+  const titleCheck = await verifyPostTitle({
+    blogId: cleanLink.match(/blog\.naver\.com\/([^/?#]+)\//)?.[1] || blogId,
+    logNo: curLogNo || null,
+    expectTitle: r.latestPost?.title || '',
+  });
+  if (!titleCheck.ok) {
+    console.warn('[visitback] 대상 글 아님(제목) — 등록 중단', titleCheck);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    r.skippedAt = Date.now();
+    r.skipReason = titleCheck.reason === 'title-mismatch'
+      ? `제목 불일치 — 페이지: "${String(titleCheck.title || '').slice(0, 40)}" / 기대: "${String(titleCheck.expect || '').slice(0, 40)}"`
+      : `삭제·비공개 글로 보임 — 제목이 "${String(titleCheck.title || '').slice(0, 40)}"`;
+    r.lastReason = null;
+    persistSoon();
+    return {
+      ok: false, skipped: true,
+      reason: titleCheck.reason === 'title-mismatch' ? 'title-mismatch' : 'post-deleted',
+      detail: titleCheck,
+    };
+  }
+
+  // 삭제 alert의 "확인"을 누르는 순간 탭이 최신글로 갈아탄다 → 그때 타이핑을 즉시 끊는다.
+  const watch = watchTabOffPost(tab.id, curLogNo || null, () => {
+    chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true }, func: autoTypeAbortPageScript,
+    }).catch(() => {});
+  });
+
   // 댓글 타이핑을 좀 더 천천히 (사람처럼)
   for (const k of ['minMs', 'maxMs', 'jamoMinMs', 'jamoMaxMs']) {
     if (cfg[k]) cfg[k] = Math.round(cfg[k] * 1.4);
   }
   try {
-    // 네이버 제한 alert를 가로채기 위해 MAIN world에 다이얼로그 후킹 먼저 주입.
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: true },
-        world: 'MAIN',
-        func: installDialogHookPageScript,
-      });
-    } catch (_) {}
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, allFrames: true },
-      func: autoTypeMainCommentPageScript,
-      args: [text, cfg],
-    });
+    // 다이얼로그 후킹 주입 + 타이핑 실행 — 프레임이 갈아엎여도 재시도로 살림.
+    const exec = await execTypeWithRetry(tab.id, text, cfg, 3, watch);
+    if (exec.offPost) {
+      // 타이핑 도중/직전에 대상 글을 벗어났다 = 삭제된 글. 등록하지 않고 다음 사람으로.
+      console.warn('[visitback] 대상 글 이탈 — 등록 중단', exec.offPost);
+      r.skippedAt = Date.now();
+      r.skipReason = '대상 글 삭제됨';
+      r.lastReason = null;
+      persistSoon();
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: exec.offPost };
+    }
+    const results = exec.results || [];
+    // 댓글창이 열린 프레임 주소가 대상 글이 아님 — 탭 주소는 그대로인데 안쪽 프레임만
+    // 최신글(PostList)로 갈아탄 경우. 탭 감시로는 못 잡는다.
+    const offFrame = results.find(x => x.result?.offPost);
+    if (offFrame) {
+      console.warn('[visitback] 댓글창 프레임이 대상 글 아님 — 등록 중단', offFrame.result);
+      r.skippedAt = Date.now();
+      r.skipReason = `대상 글 삭제됨 — ${String(offFrame.result?.url || '').slice(0, 90)}`;
+      r.lastReason = null;
+      persistSoon();
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: offFrame.result };
+    }
     const ok = results.find(x => x.result?.ok);
     // 네이버 제한(분당/일일/도배) 감지 — 헛등록 막고 호출부에서 백오프하게 신호.
     const limited = results.find(x => x.result?.limited);
@@ -932,13 +1171,18 @@ async function autoVisitOne(blogId, opts = {}) {
     r.attemptedAt = Date.now();
     if (ok?.result?.submitted) {
       r.submittedAt = Date.now();
-      r.submittedText = text;
+      // 실제 입력창에 들어간 내용(= 네이버에 그대로 올라가는 것)을 우선 기록. 타이핑이
+      // 깨졌으면 그 깨진 내용이 그대로 남아 사고를 바로 확인 가능. 캡처 실패 시에만 초안 폴백.
+      const actual = (typeof ok?.result?.content === 'string' && ok.result.content.trim()) ? ok.result.content : null;
+      r.submittedText = actual || text;
+      r.submittedTextIsActual = !!actual;   // true=실제 전송본, false=초안(옛 기록/캡처실패)
       r.answeredLink = cleanLink;
       r.answeredLogNo = curLogNo || null;
       r.lastReason = null;
       r.skippedAt = null;
       r.skipReason = null;
       persistSoon();
+      learnVoiceFromEdit(r.latestPost?.title, r.draft, r.edited);
       return { ok: true };
     }
     // 이 글에 이미 내 댓글이 있다 → 등록하지 않고 "답방한 글"로 기록. 다음부터 탭도 안 연다.
@@ -963,15 +1207,36 @@ async function autoVisitOne(blogId, opts = {}) {
       return { ok: false, skipped: true, reason: 'no-comment-area' };
     }
     r.lastReason = ok?.result?.reason || reason;
+    // 등록까지 못 간 경우엔 프레임별 결과를 전부 남긴다. "댓글은 써졌는데 등록이 안 눌렸다"
+    // 류의 문제는 어느 프레임이 무슨 사유를 뱉었는지 봐야 원인이 잡힌다.
+    console.warn('[visitback] 등록 실패 — 프레임별 결과',
+      { blogId, expectLogNo: curLogNo, reason: r.lastReason },
+      results.map((x) => x.result));
     persistSoon();
     return { ok: false, reason: r.lastReason };
   } catch (e) {
-    r.lastReason = e.message;
+    const msg = String(e?.message || e);
+    // 프레임 스왑/리다이렉트로 재시도까지 실패한 경우 — 원문 에러 대신 이해되는 문구로.
+    const transient = TRANSIENT_INJECT_RE.test(msg);
+    r.lastReason = transient ? '페이지가 새로고침돼 실패 — 다시 시도하세요' : msg;
     persistSoon();
-    return { ok: false, reason: e.message };
+    return { ok: false, reason: r.lastReason, retriable: transient };
   } finally {
-    // 답방 후 탭 닫기 (옵션) — 사용자가 결과 확인할 수 있도록 일단 유지
-    if (opts.closeTab && tab?.id) { try { await chrome.tabs.remove(tab.id); } catch (_) {} }
+    watch.stop();
+    // 답방 후 탭 닫기 (옵션) — 등록 결과를 눈으로 확인할 수 있게 10초 두고 닫는다.
+    //   ⚠️ 이 패널 탭은 답방 탭에 포커스를 뺏겨 백그라운드가 되면 setTimeout이 조여져
+    //   (throttling) 대기가 수십 초~몇 분이 된다. 그래서 대기는 조여지지 않는 "포커스된
+    //   답방 탭 안"에서 재우고(executeScript의 promise는 이벤트로 깨어나 throttling 무관),
+    //   그게 끝나면 패널에서 탭을 닫는다.
+    if (opts.closeTab && tab?.id) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => new Promise(r => setTimeout(r, 10000)),
+        });
+      } catch (_) { /* 탭이 이미 닫혔거나 주입 실패 — 그냥 닫기로 진행 */ }
+      try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    }
     runningTabId = null;
   }
 }
@@ -1022,7 +1287,7 @@ function waitUntilVisible() {
 }
 
 async function runBatchGenerate() {
-  const targets = Array.from(rows.values()).filter(r => r.selected && isActionable(r) && r.latestPost);
+  const targets = orderedRows().filter(r => r.selected && isActionable(r) && r.latestPost);
   if (!targets.length) return;
   const type = els.genType?.value === 'generic' ? 'generic' : 'custom';
   const typeLabel = GEN_LABELS[type];
@@ -1048,7 +1313,7 @@ async function runBatchGenerate() {
 }
 
 async function runBatchAutoVisit() {
-  const targets = Array.from(rows.values()).filter(r => r.selected && isActionable(r) && r.latestPost && (r.edited || r.draft));
+  const targets = orderedRows().filter(r => r.selected && isActionable(r) && r.latestPost && (r.edited || r.draft));
   if (!targets.length) { setStatus('생성된 댓글 초안이 있는 선택 항목이 없음', 'err'); return; }
   if (!(await confirmDialog(`${targets.length}명에게 차례로 답방 댓글을 자동 등록합니다.\n글마다 새 탭 열림 → 스크롤 → 댓글 입력 → 등록 → 다음.\n취소: 상단 "중지" 버튼.`, { okText: '자동 답방' }))) return;
 
@@ -1231,7 +1496,9 @@ els.list.addEventListener('click', async (e) => {
     setStatus(`자동 답방 중 — ${r.userName || blogId}`);
     try {
       const res = await autoVisitOne(blogId);
-      const skipLabel = res.reason === 'already-mine' ? '이미 내 댓글 있음'
+      const skipLabel = res.reason === 'post-deleted' ? '대상 글 삭제됨'
+                      : res.reason === 'title-mismatch' ? '글 제목이 달라요 — 다시 조회하세요'
+                      : res.reason === 'already-mine' ? '이미 내 댓글 있음'
                       : res.reason === 'already-answered' ? '이미 답방한 글'
                       : '댓글창 없음';
       const msg = res.ok ? `완료 — ${r.userName || blogId}`

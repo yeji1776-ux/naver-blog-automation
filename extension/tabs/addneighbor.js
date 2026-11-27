@@ -1,23 +1,36 @@
 // 이웃 추가 탭 — 글 URL → 댓글자 수집 → 목록 표시.
 // 각 댓글자의 "최신 게시글"을 RSS로 찾아 Gemini 댓글 생성 → 검토/수정 → 자동 댓글 등록.
 // (이웃 새글 탭과 동일한 댓글 기계를 사용 — 선택 일괄 처리/묶음 휴식/네이버 제한 대응 포함)
-// 이웃 신청 자체는 네이버 보안(referer/opener)으로 막혀 수동 — "블로그 열기" + 메시지 복사 후 "신청 완료" 표시.
+// 이웃 신청: BuddyAddForm 탭을 열고 폼 스크립트 주입(서로이웃 라디오 → 메시지 → 신청)으로 자동 제출.
+//   막히면(blocked/no-form) 기존 수동 1클릭 흐름(폼 열기 + 메시지 복사 + 완료 표시)으로 폴백.
+// 받은 신청: 관리 페이지(admin.blog.naver.com) 탭을 스크랩해 목록을 보여주고 전체/개별 수락.
 
 import {
   getSettings,
   getAddNeighborStore, setAddNeighborStore, clearAddNeighborStore,
   getAddNeighborMessage, setAddNeighborMessage,
+  getAddNeighborDailyCount, bumpAddNeighborDailyCount,
+  getAddNeighborRecvUrl, setAddNeighborRecvUrl,
   listStyleSamples,
   getBatchPacing,
 } from '../lib/settings.js';
+import {
+  BLOG_HOME_URL,
+  addNeighborFormGenericPageScript,
+  locateAddBuddyButtonPageScript,
+  scrapeReceivedRequestsPageScript,
+  acceptReceivedRequestPageScript,
+} from '../lib/add-neighbor.js';
 import { scrapeCommentsPageScript } from '../lib/comment-scrape.js';
 import { confirmDialog } from '../lib/ui-dialog.js';
 import {
   SPEED_PRESETS,
   autoTypeMainCommentPageScript,
+  assertTabOnPost,
   autoTypeAbortPageScript,
   installDialogHookPageScript,
 } from '../lib/auto-type.js';
+import { verifyPostTitle } from '../lib/naver-search.js';
 import { fetchRecentPosts, fetchPostBody, postViewUrl } from '../lib/naver-scrape.js';
 import { generate } from '../lib/gemini.js';
 import { buildVisitComment } from '../lib/prompts.js';
@@ -43,7 +56,28 @@ const els = {
   speed: $('an-speed'),
   dwell: $('an-dwell'),
   stop: $('an-stop'),
+  reqSel: $('an-req-sel'),
+  reqCap: $('an-req-cap'),
+  reqToday: $('an-req-today'),
+  reqDelay: $('an-req-delay'),
+  recvLoad: $('an-recv-load'),
+  recvAcceptAll: $('an-recv-accept-all'),
+  recvStatus: $('an-recv-status'),
+  recvList: $('an-recv-list'),
+  diag: $('an-diag'),
 };
+
+// 자동 신청 진단 — 경로별 결과·프레임별 상태·폼 구조를 칸에 적는다 (클립보드는 포커스 없으면 실패하므로).
+const diagLog = [];
+function diag(label, obj) {
+  const ts = new Date().toLocaleTimeString('ko-KR', { hour12: false });
+  diagLog.push(`[${ts}] ${label}\n${typeof obj === 'string' ? obj : JSON.stringify(obj, null, 1)}`);
+  while (diagLog.length > 12) diagLog.shift();
+  if (els.diag) {
+    els.diag.value = diagLog.join('\n\n');
+    els.diag.scrollTop = els.diag.scrollHeight;
+  }
+}
 
 function dwellMs() { return Number(els.dwell?.value || 0); }
 
@@ -71,8 +105,16 @@ let runningTabId = null;
   }
   els.message.value = await getAddNeighborMessage();
   await hydrateFromStore();
+  await refreshReqToday();
+  try { const d = localStorage.getItem('an_req_delay'); if (d != null && els.reqDelay) els.reqDelay.value = d; } catch (_) {}
   render();
 })();
+
+async function refreshReqToday() {
+  const n = await getAddNeighborDailyCount();
+  if (els.reqToday) els.reqToday.textContent = `오늘 ${n}건`;
+  return n;
+}
 
 function buildStyleHint(samples) {
   const cut = (samples || []).slice(0, 2).map(s => (s.body || '').slice(0, 600)).filter(Boolean);
@@ -101,6 +143,8 @@ async function persistNow() {
       requestedAt: r.requestedAt || null,
       excludedAt: r.excludedAt || null,
       alreadyNeighborAt: r.alreadyNeighborAt || null,
+      requestStatus: r.requestStatus || null,     // 'sent' | 'manual' | null
+      requestReason: r.requestReason || null,     // 자동 신청 실패 사유
       // 최신글 댓글 관련
       latestLogNo: r.latestLogNo || '',
       latestTitle: r.latestTitle || '',
@@ -292,19 +336,21 @@ function buildCard(r, idx) {
 
     let tag = '';
     if (isExcluded(r)) {
-      tag = `<span class="rp-tag" style="background:#fef2f2;color:#b91c1c">제외됨</span>`;
+      tag = r.requestStatus === 'refused'
+        ? `<span class="rp-tag" style="background:#fef2f2;color:#b91c1c" title="${escapeHtml(r.requestReason || '')}">신청 불가</span>`
+        : `<span class="rp-tag" style="background:#fef2f2;color:#b91c1c">제외됨</span>`;
     } else if (isAlreadyNeighbor(r)) {
       tag = `<span class="rp-tag" style="background:#f4f4f5;color:#52525b" title="${escapeHtml(new Date(r.alreadyNeighborAt).toLocaleString('ko-KR'))}">이미 이웃</span>`;
     } else if (isRequested(r)) {
-      tag = `<span class="rp-tag submitted" title="${escapeHtml(new Date(r.requestedAt).toLocaleString('ko-KR'))}">✓ 신청 완료</span>`;
+      tag = `<span class="rp-tag submitted" title="${escapeHtml(new Date(r.requestedAt).toLocaleString('ko-KR'))}">✓ 신청 ${r.requestStatus === 'sent' ? '전송됨' : '완료'}</span>`;
     } else {
       tag = `<span class="rp-tag pending">미처리</span>`;
     }
 
     const pending = isPending(r);
     const commented = isCommented(r);
-    const checkboxHtml = (pending && !commented)
-      ? `<input type="checkbox" class="an-cb" ${r.selected ? 'checked' : ''} />`
+    const checkboxHtml = pending
+      ? `<input type="checkbox" class="an-cb" ${r.selected ? 'checked' : ''} title="선택 — 자동 댓글/자동 신청 일괄 대상" />`
       : '';
 
     // ── 이웃 신청 액션 ──
@@ -323,9 +369,15 @@ function buildCard(r, idx) {
       `;
     } else {
       const buttonStyle = 'padding:4px 10px; font-size:11px; border:1px solid #d4d4d8; border-radius:4px; background:#fff; text-decoration:none; font-family:inherit; line-height:1.4; display:inline-block;';
+      const failTag = r.requestReason
+        ? `<span class="rp-tag" style="background:#fef2f2;color:#b91c1c" title="${escapeHtml(r.requestReason)}">자동 실패: ${escapeHtml(r.requestReason.slice(0, 28))}</span>`
+        : '';
       actions = `
-        <a target="_blank" href="https://blog.naver.com/${escapeHtml(r.blogId)}" style="${buttonStyle} color:#2563eb; font-weight:600;">블로그 열기</a>
-        <button class="an-c-mark" type="button" title="신청 완료로 표시">신청 완료</button>
+        <button class="an-c-autorequest" type="button" title="블로그를 열어 이웃추가 버튼을 누르고, 뜬 팝업에서 서로이웃 선택 → 메시지 → 신청까지 자동으로 보냅니다" style="${buttonStyle} background:#16a34a; color:#fff; border-color:#16a34a; font-weight:700;">⚡ 자동 신청</button>
+        <button class="an-c-request" type="button" title="블로그를 열고 신청 메시지를 복사합니다 (이웃추가 → 붙여넣고 신청) · 완료로 표시됨" style="${buttonStyle} background:#2563eb; color:#fff; border-color:#2563eb; font-weight:700;">🤝 수동 신청</button>
+        ${failTag}
+        <a target="_blank" href="https://blog.naver.com/${escapeHtml(r.blogId)}" style="${buttonStyle} color:#2563eb;">블로그 열기</a>
+        <button class="an-c-mark" type="button" title="신청 완료로만 표시(폼 안 열기)">완료 표시</button>
         <button class="an-c-already" type="button" title="이미 이웃 — 다음에 또 안 뜨게">이미 이웃</button>
         <button class="an-c-exclude" type="button" style="color:#b91c1c">제외</button>
       `;
@@ -416,12 +468,15 @@ function updateCard(blogId) {
 }
 
 function updateSelCount() {
-  const total = Array.from(rows.values()).filter(isCommentActionable).length;
-  const sel = Array.from(rows.values()).filter(r => r.selected && isCommentActionable(r)).length;
-  els.selCount.textContent = total ? `${sel}/${total}` : '';
+  const all = Array.from(rows.values());
+  const total = all.filter(isPending).length;
+  const selReq = all.filter(r => r.selected && isPending(r)).length;
+  const selCmt = all.filter(r => r.selected && isCommentActionable(r)).length;
+  els.selCount.textContent = total ? `${selReq}/${total}` : '';
   els.selectAll.checked = false;
-  els.genSel.disabled = sel === 0 || running;
-  els.autoSel.disabled = sel === 0 || running;
+  els.genSel.disabled = selCmt === 0 || running;
+  els.autoSel.disabled = selCmt === 0 || running;
+  if (els.reqSel) els.reqSel.disabled = selReq === 0 || running;
 }
 
 // ─── Gemini 댓글 생성 (최신글 RSS 조회 포함) ───
@@ -514,7 +569,37 @@ async function autoCommentOne(blogId, opts = {}) {
   runningTabId = tab.id;
   let submittedOk = false;
   const speedPreset = SPEED_PRESETS[els.speed.value] || SPEED_PRESETS.normal;
-  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant' };
+  const expectLogNo = (link.match(/[?&]logNo=(\d+)/i) || link.match(/blog\.naver\.com\/[^/?#]+\/(\d{6,})/i) || [])[1] || '';
+  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant', expectLogNo: expectLogNo || '' };
+  // ⭐ 타이핑 시작 전 2중 확인 — 엉뚱한 글에 댓글이 달리는 사고 방지.
+  //   (1) 탭 URL: 대상 글이 삭제되면 네이버가 alert 후 /PostList.naver(=최신글 본문 + 댓글창)로 갈아탄다.
+  //   (2) 글 제목: 삭제된 글의 og:title은 글 제목이 아니라 "블로그이름 : 네이버 블로그"로 온다.
+  //       제목까지 대조하면 URL만으로 못 잡는 경우도 걸러진다.
+  //   둘 다 확장 쪽에서 판정한다 — 페이지 스크립트 안에서 하면 allFrames 주입 탓에
+  //   프레임마다 결과가 달라 정상 글을 막는 사고가 난다(2026-09-13 경험).
+  const onPost = await assertTabOnPost(tab.id, expectLogNo || null);
+  if (!onPost.ok) {
+    console.warn('[addneighbor] 대상 글 아님(URL) — 등록 중단', onPost);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    return { ok: false, skipped: true, reason: 'post-deleted', detail: onPost };
+  }
+  const titleCheck = await verifyPostTitle({
+    blogId: link.match(/blog\.naver\.com\/([^/?#]+)\//)?.[1] || r.blogId,
+    logNo: expectLogNo || null,
+    expectTitle: r.latestTitle || '',
+  });
+  if (!titleCheck.ok) {
+    console.warn('[addneighbor] 대상 글 아님(제목) — 등록 중단', titleCheck);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    return {
+      ok: false, skipped: true,
+      reason: titleCheck.reason === 'title-mismatch' ? 'title-mismatch' : 'post-deleted',
+      detail: titleCheck,
+    };
+  }
+
   try {
     try {
       await chrome.scripting.executeScript({
@@ -528,6 +613,13 @@ async function autoCommentOne(blogId, opts = {}) {
       func: autoTypeMainCommentPageScript,
       args: [text, cfg],
     });
+    // 댓글창 프레임이 대상 글이 아니었다(삭제 글 → 최신글로 갈아탐) — 등록 안 하고 다음으로.
+    const offFrame = results.find(x => x.result?.offPost);
+    if (offFrame) {
+      console.warn('[auto] 댓글창 프레임이 대상 글 아님 — 등록 중단', offFrame.result);
+      r.commentReason = '대상 글 삭제됨'; persistSoon();
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: offFrame.result };
+    }
     const ok = results.find(x => x.result?.ok);
     const limited = results.find(x => x.result?.limited);
     if (limited) {
@@ -590,6 +682,490 @@ async function autoCommentOne(blogId, opts = {}) {
       try { await chrome.tabs.remove(tab.id); } catch (_) {}
     }
     runningTabId = null;
+  }
+}
+
+// ─── 서로이웃 자동 신청 ───
+// BuddyAddForm 탭(활성)을 열고 폼 스크립트를 allFrames 로 주입. 폼이 있는 프레임의 결과만 취한다.
+async function autoRequestOne(blogId) {
+  const r = rows.get(blogId);
+  if (!r) return { ok: false, status: 'failed', reason: 'no-row' };
+  const message = (els.message.value || '').trim();
+  diag(`▶ 자동 신청 시작 — ${r.userName || blogId} (@${blogId})`, { message: message.slice(0, 60) });
+  // BuddyAddForm 직접 진입(PC)·모바일 BuddyAdd 둘 다 막힘(2026-10: 차단 페이지 / 빈 껍데기).
+  // 블로그 홈에서 "이웃추가" 버튼을 진짜 마우스로 눌러 뜬 팝업(opener 있음)에만 폼이 나온다.
+  const res = await runPopupRoute(blogId, message);
+  console.log('[addneighbor] auto request', blogId, res);
+  diag(`결과: ${res.status} — ${res.reason || ''}`, { steps: res.steps, attempts: res.attempts, frames: res.frames, debug: res.debug });
+
+  if (res.ok && res.status === 'sent') {
+    r.requestedAt = Date.now();
+    r.requestStatus = 'sent';
+    r.requestReason = null;
+    r.selected = false;
+    await bumpAddNeighborDailyCount();
+    await refreshReqToday();
+  } else if (res.status === 'already-neighbor') {
+    r.alreadyNeighborAt = Date.now();
+    r.requestReason = null;
+    r.selected = false;
+  } else if (res.status === 'refused') {
+    // 상대가 신청을 막아둠(스팸 차단 등) — 다시 시도해도 안 되니 제외로 돌린다.
+    r.excludedAt = Date.now();
+    r.requestStatus = 'refused';
+    r.requestReason = res.reason || '상대가 신청을 막아둠';
+    r.selected = false;
+  } else {
+    r.requestReason = res.reason || res.status || 'unknown';
+  }
+  persistSoon();
+  return res;
+}
+
+// ── chrome.debugger 헬퍼 (draft.js 와 같은 형태) ──
+function dbgSend(tabId, method, params) {
+  return new Promise((resolve, reject) => {
+    chrome.debugger.sendCommand({ tabId }, method, params || {}, (res) => {
+      const e = chrome.runtime.lastError;
+      if (e) reject(new Error(e.message)); else resolve(res);
+    });
+  });
+}
+function dbgAttach(tabId) {
+  return new Promise((resolve, reject) => {
+    chrome.debugger.attach({ tabId }, '1.3', () => {
+      const e = chrome.runtime.lastError;
+      if (e) reject(new Error(e.message)); else resolve();
+    });
+  });
+}
+function dbgDetach(tabId) {
+  return new Promise((resolve) => {
+    try { chrome.debugger.detach({ tabId }, () => { void chrome.runtime.lastError; resolve(); }); }
+    catch (_) { resolve(); }
+  });
+}
+async function trustedClick(tabId, x, y) {
+  await dbgAttach(tabId);
+  try {
+    await dbgSend(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await new Promise(r => setTimeout(r, 60 + Math.random() * 80));
+    await dbgSend(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+    await new Promise(r => setTimeout(r, 50 + Math.random() * 70));
+    await dbgSend(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+  } finally {
+    await dbgDetach(tabId);
+  }
+}
+
+// openerTabId 가 homeTabId 인 새 탭(팝업)을 기다린다. 못 받으면 null.
+function waitPopupFrom(homeTabId, ms) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = (t) => {
+      if (done) return; done = true;
+      chrome.tabs.onCreated.removeListener(onCreated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve(t);
+    };
+    const onCreated = (t) => { if (t.openerTabId === homeTabId) finish(t); };
+    // openerTabId 가 안 붙는 경우 대비: 이웃추가 폼 URL 로 로드되는 새 탭이면 채택
+    const onUpdated = (id, info, t) => {
+      if (id === homeTabId) return;
+      if (/BuddyAdd/i.test(info.url || t?.url || t?.pendingUrl || '')) finish(t);
+    };
+    chrome.tabs.onCreated.addListener(onCreated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    setTimeout(() => finish(null), ms);
+  });
+}
+
+// 팝업의 네이티브 alert/confirm 을 잡는다. 네이티브 다이얼로그는 렌더러를 멈춰 주입 스크립트도 같이 멈춘다
+// (예: "블로그 주인이 설정한 스팸 차단에 의해 서로이웃 신청을 할 수 없습니다." → 확인 누르면 팝업이 스스로 닫힘).
+//   ① 새 문서가 뜨기 전에 alert/confirm 을 덮어써서 창을 안 띄우고 문구를 바인딩(hareAlert)으로 보낸다.
+//   ② 그래도 뜬 다이얼로그는 Page.javascriptDialogOpening 으로 받아 자동 확인.
+async function watchDialogs(tabId) {
+  const messages = [];
+  const methods = [];
+  let events = 0;
+  let detachReason = '';
+  const onEvent = (src, method, params) => {
+    if (src.tabId !== tabId) return;
+    events++;
+    if (methods.length < 8 && !methods.includes(method)) methods.push(method);
+    if (method === 'Runtime.bindingCalled' && params?.name === 'hareAlert') {
+      messages.push(String(params.payload || ''));
+    } else if (method === 'Page.javascriptDialogOpening') {
+      messages.push(String(params?.message || ''));
+      chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }, () => { void chrome.runtime.lastError; });
+    }
+  };
+  const onDetach = (src, reason) => { if (src.tabId === tabId) detachReason = reason || 'detached'; };
+  chrome.debugger.onEvent.addListener(onEvent);
+  chrome.debugger.onDetach.addListener(onDetach);
+  const cleanup = () => {
+    chrome.debugger.onEvent.removeListener(onEvent);
+    chrome.debugger.onDetach.removeListener(onDetach);
+  };
+  const override = `(() => {
+    const send = (m) => { try { window.hareAlert(String(m == null ? '' : m)); } catch (_) {} };
+    try { window.alert = function (m) { send(m); }; } catch (_) {}
+    try { window.confirm = function (m) { send(m); return true; }; } catch (_) {}
+  })();`;
+  try {
+    await dbgAttach(tabId);
+    await dbgSend(tabId, 'Page.enable');
+    await dbgSend(tabId, 'Runtime.enable');
+    await dbgSend(tabId, 'Runtime.addBinding', { name: 'hareAlert' });
+    await dbgSend(tabId, 'Page.addScriptToEvaluateOnNewDocument', { source: override });
+    try { await dbgSend(tabId, 'Runtime.evaluate', { expression: override }); } catch (_) {}
+    // 붙기 전에 이미 떠 있던 alert 는 이벤트가 안 온다 — 열린 게 있으면 닫기만 성공한다(문구는 모름).
+    try { await dbgSend(tabId, 'Page.handleJavaScriptDialog', { accept: true }); messages.push('(붙기 전 뜬 alert — 문구 미확인)'); }
+    catch (_) { /* 열린 alert 없음 */ }
+  } catch (e) {
+    cleanup();
+    return { messages, error: e.message, info: () => `alert 감시 실패: ${e.message}`, stop: async () => {} };
+  }
+  return {
+    messages,
+    info: () => `디버거 이벤트 ${events}건 [${methods.join(', ')}]${detachReason ? ' · 분리됨: ' + detachReason : ''}`,
+    stop: async () => { cleanup(); await dbgDetach(tabId); },
+  };
+}
+
+// alert 문구 → 결과 분류. 해당 없으면 null.
+function classifyDialog(msgs) {
+  const m = msgs.join(' / ');
+  if (!m) return null;
+  // 상대 서로이웃 5,000명 꽉 참 — "초과" 문구 때문에 blocked(배치 정지)로 오분류되지 않게 먼저.
+  if (/(5,?000|오천)\s*명|이웃\s*수.{0,12}(초과|최대|가득|넘)|최대\s*(인원|이웃\s*수)/.test(m)) return { ok: false, status: 'refused', reason: `상대 서로이웃 5,000명 꽉 참 (${m})` };
+  if (/스팸\s*차단|신청을\s*할\s*수\s*없|신청할\s*수\s*없|받지\s*않/.test(m)) return { ok: false, status: 'refused', reason: m };
+  if (/한도|초과|제한된|잠시\s*후/.test(m)) return { ok: false, status: 'blocked', reason: m };
+  if (/이미\s*(서로)?이웃|서로이웃입니다/.test(m)) return { ok: false, status: 'already-neighbor', reason: m };
+  if (/신청하였습니다|신청되었습니다/.test(m)) return { ok: true, status: 'sent', reason: m };
+  return null;
+}
+
+async function runPopupRoute(blogId, message) {
+  const steps = [];
+  const home = await openPostTab(BLOG_HOME_URL(blogId));
+  if (!home?.id) return { ok: false, status: 'failed', reason: 'tab-open-fail', steps };
+  runningTabId = home.id;
+  let popup = null;
+  let dialogs = null;
+  try {
+    const [loc] = await chrome.scripting.executeScript({
+      target: { tabId: home.id },
+      func: locateAddBuddyButtonPageScript,
+    });
+    const b = loc?.result || {};
+    steps.push(`버튼: ${b.ok ? `"${b.label}" (${b.x},${b.y}) ${b.inFrame ? 'iframe' : 'top'} ${b.cls || ''}` : b.reason}`);
+    if (!b.ok) return { ok: false, status: 'no-form', reason: b.reason, steps, debug: b.debug };
+    // 이미 이웃이면 버튼 글자가 "이웃"/"서로이웃" 으로 바뀐다 ("추가" 없음)
+    if (b.label && !/추가/.test(b.label) && /이웃/.test(b.label)) {
+      return { ok: false, status: 'already-neighbor', reason: `버튼이 "${b.label}"`, steps };
+    }
+
+    const popupWait = waitPopupFrom(home.id, 7000);
+    try { await trustedClick(home.id, b.x, b.y); }
+    catch (e) { steps.push(`클릭 실패: ${e.message}`); return { ok: false, status: 'failed', reason: `debugger 클릭 실패: ${e.message}`, steps }; }
+    popup = await popupWait;
+    steps.push(popup ? `팝업 탭 ${popup.id} ${(popup.pendingUrl || popup.url || '').slice(0, 80)}` : '팝업 안 뜸 → 같은 탭 레이어 확인');
+
+    // 팝업이 안 뜨면 같은 탭 안 레이어형 폼일 수 있다
+    const target = popup?.id || home.id;
+    dialogs = await watchDialogs(target);
+    if (dialogs.error) steps.push(`alert 감시 실패: ${dialogs.error}`);
+    if (popup?.id) {
+      // 팝업은 about:blank 로 먼저 열린 뒤 폼 URL 로 이동한다 — 그 사이에 주입하면 결과가 날아감.
+      const url = await waitTabUrl(popup.id, /BuddyAdd|blog\.naver\.com/i, 10000);
+      steps.push(`팝업 URL: ${(url || '(안 바뀜)').slice(0, 100)}`);
+    }
+    await waitTabSettled(target, 8000);
+    await new Promise(r => setTimeout(r, 600));
+    // 열리자마자 alert(스팸 차단 등)로 끝난 경우 — 폼 주입 없이 바로 다음 사람
+    const early = classifyDialog(dialogs.messages);
+    if (early) { steps.push(`alert: ${dialogs.messages.join(' / ')}`); return { ...early, steps }; }
+    let res;
+    try { res = await injectFormLoop(target, message); }
+    catch (e) {
+      if (/No tab with id/i.test(e.message)) throw e;   // 팝업이 닫힘 → 바깥에서 분류
+      res = { ok: false, status: 'failed', reason: e.message };
+    }
+    // 제출 직후 alert 로 결과가 오는 경우(한도 초과 등)도 alert 문구가 우선
+    if (dialogs.messages.length) steps.push(`alert: ${dialogs.messages.join(' / ')}`);
+    steps.push(dialogs.info());
+    const late = classifyDialog(dialogs.messages);
+    if (late && !(res.ok && late.ok)) res = { ...res, ...late };
+    res.steps = steps;
+    return res;
+  } catch (e) {
+    if (dialogs) {
+      if (dialogs.messages.length) steps.push(`alert: ${dialogs.messages.join(' / ')}`);
+      steps.push(dialogs.info());
+    }
+    const byDialog = dialogs && classifyDialog(dialogs.messages);
+    if (byDialog) return { ...byDialog, steps };
+    // 폼도 못 띄우고 팝업이 스스로 닫힘 = 신청 불가 안내(alert) 후 닫힌 것 — 다음 사람으로.
+    if (popup?.id && /No tab with id/i.test(e.message)) {
+      return { ok: false, status: 'refused', reason: '팝업이 스스로 닫힘(신청 불가 안내로 추정)', steps };
+    }
+    return { ok: false, status: 'failed', reason: e.message, steps };
+  } finally {
+    if (dialogs) await dialogs.stop();
+    if (popup?.id) { try { await chrome.tabs.remove(popup.id); } catch (_) {} }
+    try { await chrome.tabs.remove(home.id); } catch (_) {}
+    runningTabId = null;
+  }
+}
+
+// 탭 URL 이 re 에 맞을 때까지 폴링. 맞으면 그 URL, 시간 초과면 마지막 URL(또는 '').
+async function waitTabUrl(tabId, re, ms) {
+  const until = Date.now() + ms;
+  let last = '';
+  while (Date.now() < until) {
+    try {
+      const t = await chrome.tabs.get(tabId);
+      last = t.url || t.pendingUrl || '';
+      if (re.test(last) && t.status === 'complete') return last;
+    } catch (_) { return last; }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return last;
+}
+
+// 폼 스크립트를 allFrames 로 주입. "다음" 클릭으로 문서가 바뀌면 스크립트가 죽으므로
+// (executeScript reject 또는 next-clicked) 로드 후 재주입 — 최대 3회.
+async function injectFormLoop(tabId, message) {
+  const inject = async () => {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: addNeighborFormGenericPageScript,
+      args: [message, { submitDelayMs: Number(els.reqDelay?.value ?? 5000) }],
+    });
+    lastRaw = results.map(x => `frame${x.frameId}: ${x.result ? x.result.status : 'null'}${x.error ? ' err=' + (x.error.message || x.error) : ''}`);
+    const found = results.map(x => x.result).filter(Boolean);
+    // 프레임별 우선순위: 성공 > 이미이웃/제한 > 2단계 전환 > no-form(디버그 포함) > no-page
+    const rank = { sent: 0, 'already-neighbor': 1, self: 1, blocked: 1, refused: 1, 'next-clicked': 2, 'submit-failed': 3, 'no-form': 4, 'no-page': 5 };
+    found.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
+    // 결과가 비면 주입 도중 문서가 바뀐 것(about:blank → 폼, 또는 "다음" 후 전환) — 재주입 대상
+    const best = found[0] || { ok: false, status: 'next-clicked', reason: '결과 없음(문서 전환 중)' };
+    best.frames = found.map(f => `${f.status}${f.reason ? ' — ' + f.reason : ''} @ ${(f.url || '').slice(0, 80)}`);
+    return best;
+  };
+  let res = null;
+  let lastRaw = [];
+  const attempts = [];
+  // 진단: 탭 상태 + 탐침 주입(주입 자체가 되는지)
+  const probe = async () => {
+    let tabInfo = '';
+    try { const t = await chrome.tabs.get(tabId); tabInfo = `${t.status} ${(t.url || t.pendingUrl || '').slice(0, 70)} "${(t.title || '').slice(0, 30)}"`; }
+    catch (e) { tabInfo = `탭 없음: ${e.message}`; }
+    let probeInfo = '';
+    try {
+      const pr = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => `${location.href.slice(0, 60)} ready=${document.readyState} len=${(document.body?.innerText || '').length} radio=${document.querySelectorAll('input[type=radio]').length} ta=${document.querySelectorAll('textarea').length}`,
+      });
+      probeInfo = pr.map(x => x.result ?? `null${x.error ? ' err=' + (x.error.message || x.error) : ''}`).join(' | ');
+    } catch (e) { probeInfo = `탐침 실패: ${e.message}`; }
+    return `탭[${tabInfo}] 탐침[${probeInfo}]`;
+  };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const before = await probe();
+    lastRaw = [];
+    try { res = await inject(); }
+    catch (e) {
+      if (!/frame|navigat|removed|context|unload/i.test(e.message)) throw e;
+      res = { ok: false, status: 'next-clicked', reason: e.message };
+    }
+    attempts.push(`${attempt + 1}: ${res.status}${res.reason ? ' — ' + res.reason : ''} · 주입결과[${lastRaw.join(' | ')}] · 전 ${before}`);
+    if (res.status !== 'next-clicked') break;
+    await waitTabSettled(tabId, 8000);
+    await new Promise(r => setTimeout(r, 800));
+  }
+  if (res.status === 'next-clicked') res = { ok: false, status: 'no-form', reason: '2단계(메시지 입력) 화면이 안 뜸' };
+  res.attempts = attempts;
+  return res;
+}
+
+// 탭이 로딩 중이면 complete 될 때까지(최대 ms) 대기. 이미 complete면 바로 반환.
+function waitTabSettled(tabId, ms) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(onUpd); resolve(); };
+    const onUpd = (id, info) => { if (id === tabId && info.status === 'complete') finish(); };
+    chrome.tabs.onUpdated.addListener(onUpd);
+    chrome.tabs.get(tabId, (t) => { if (!chrome.runtime.lastError && t?.status === 'complete') setTimeout(finish, 300); });
+    setTimeout(finish, ms);
+  });
+}
+
+function describeRequestResult(r, res) {
+  const who = r.userName || r.blogId;
+  if (res.ok) return `서로이웃 신청 전송 — ${who}`;
+  if (res.status === 'already-neighbor') return `이미 이웃 — ${who}`;
+  if (res.status === 'refused') return `신청 불가 — ${who} (${res.reason || '상대가 막아둠'}) · 제외 처리`;
+  if (res.status === 'blocked') return `네이버 제한 — ${who} (${res.reason || ''})`;
+  if (res.status === 'no-page') return `차단 페이지 — ${who} ("페이지 주소를 확인" 화면) · 진단 칸 확인`;
+  if (res.status === 'no-form') return `폼을 못 찾음 — ${who} · 아래 "자동 신청 진단" 칸 확인 (${res.reason || ''})`;
+  return `자동 신청 실패 — ${who} (${res.reason || res.status})`;
+}
+
+async function runBatchAutoRequest() {
+  const targets = Array.from(rows.values()).filter(r => r.selected && isPending(r));
+  if (!targets.length) { setStatus('선택된 미처리 항목이 없음', 'err'); return; }
+  const cap = Math.max(1, Number(els.reqCap?.value || 30));
+  const today = await refreshReqToday();
+  if (today >= cap) { setStatus(`오늘 자동 신청 한도(${cap}) 도달 — 내일 다시`, 'err'); return; }
+  const room = Math.min(targets.length, cap - today);
+  if (!(await confirmDialog(`${room}명에게 차례로 서로이웃 신청을 자동 전송합니다.\n(오늘 한도 ${cap}건 중 ${today}건 사용)\n사람마다 블로그 열림 → 이웃추가 클릭 → 팝업에서 서로이웃·메시지·신청 → 닫기.\n(클릭 순간 상단에 "디버깅 중" 막대가 잠깐 뜹니다)\n취소: "중지" 버튼.`, { okText: '자동 신청' }))) return;
+
+  running = true; els.stop.hidden = false; updateSelCount();
+  let done = 0, failed = 0, already = 0, refused = 0, stop = null;
+  try {
+    for (let i = 0; i < room; i++) {
+      if (!running) break;
+      const r = targets[i];
+      setStatus(`자동 신청 (${i + 1}/${room}) — ${r.userName || r.blogId} · 이번 ${done}건`);
+      const res = await autoRequestOne(r.blogId);
+      updateCard(r.blogId);
+      if (res.ok) done++;
+      else if (res.status === 'already-neighbor') already++;
+      else if (res.status === 'refused') refused++;
+      else if (res.status === 'blocked') { stop = 'blocked'; break; }
+      else {
+        failed++;
+        // 폼 구조를 못 찾는 건 네이버 쪽 변경이라 계속 돌려봐야 소용없다 — 연속 3회면 중단
+        if ((res.status === 'no-form' || res.status === 'no-page') && failed >= 3 && done === 0) { stop = 'no-form'; break; }
+      }
+      if (i < room - 1) {
+        setStatus(`(${i + 1}/${room}) 다음까지 잠시 대기...`);
+        await interruptibleWait(humanGapMs());
+      }
+    }
+    const head = stop === 'blocked' ? '네이버 제한 감지 — 자동 정지 (잠시 후/내일 다시)'
+               : stop === 'no-form' ? '폼을 계속 못 찾음 — 자동 정지 (네이버 폼이 바뀌었을 수 있음, "수동 신청" 사용)'
+               : running ? '자동 신청 완료' : '자동 신청 중지됨';
+    setStatus(`${head} — 전송 ${done} / 이미 이웃 ${already} / 신청 불가 ${refused} / 실패 ${failed}`, (running && !stop && failed === 0) ? 'ok' : '');
+  } finally {
+    running = false; els.stop.hidden = true; updateSelCount();
+  }
+}
+
+// ─── 받은 서로이웃 신청 수락 ───
+// 관리 페이지 URL은 네이버가 바꾸므로 못 박지 않는다: 사용자가 그 페이지를 열어둔 탭을 찾아 스크랩하고,
+// 성공한 URL을 기억해 다음부터는 바로 연다.
+let recvTabId = null;
+let recvItems = [];
+
+function setRecvStatus(t, cls = '') {
+  if (!els.recvStatus) return;
+  els.recvStatus.textContent = t;
+  els.recvStatus.className = `status ${cls}`;
+}
+
+async function findRecvTab() {
+  const tabs = await chrome.tabs.query({ url: ['https://admin.blog.naver.com/*', 'https://blog.naver.com/*'] });
+  const hit = tabs.find(t => /admin\.blog\.naver\.com/.test(t.url || '') && /buddy|Buddy|neighbor/i.test(t.url || ''))
+           || tabs.find(t => /admin\.blog\.naver\.com/.test(t.url || ''));
+  return hit || null;
+}
+
+async function loadReceived() {
+  setRecvStatus('받은 신청 페이지 찾는 중...');
+  let tab = await findRecvTab();
+  if (!tab) {
+    const saved = await getAddNeighborRecvUrl();
+    if (saved) {
+      tab = await openPostTab(saved);
+    } else {
+      const url = myBlogId ? `https://admin.blog.naver.com/${encodeURIComponent(myBlogId)}` : 'https://admin.blog.naver.com/';
+      try { chrome.tabs.create({ url, active: true }); } catch (_) {}
+      setRecvStatus('관리 페이지를 열었어요 — 기본설정 → 열린이웃 → 서로이웃 신청 화면으로 이동한 뒤 다시 "받은 신청 불러오기"를 누르세요', 'err');
+      return;
+    }
+  }
+  recvTabId = tab.id;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true },
+      func: scrapeReceivedRequestsPageScript,
+    });
+    const found = results.map(x => x.result).filter(Boolean);
+    const okRes = found.find(x => x.ok);
+    if (!okRes) {
+      const dbg = found[0]?.debug;
+      console.warn('[addneighbor] received scrape fail', found);
+      setRecvStatus(`"수락" 버튼이 있는 목록을 못 찾음 — 그 탭이 서로이웃 신청 화면인지 확인하세요 (${(tab.url || '').slice(0, 60)})`, 'err');
+      if (dbg) console.log('[addneighbor] body preview:', dbg);
+      recvItems = [];
+      renderReceived();
+      return;
+    }
+    recvItems = okRes.items;
+    await setAddNeighborRecvUrl(tab.url || '');
+    setRecvStatus(recvItems.length ? `받은 신청 ${recvItems.length}건` : '받은 신청 없음', recvItems.length ? 'ok' : '');
+    renderReceived();
+  } catch (e) {
+    setRecvStatus(`불러오기 실패: ${e.message}`, 'err');
+  }
+}
+
+function renderReceived() {
+  if (!els.recvList) return;
+  if (!recvItems.length) { els.recvList.innerHTML = ''; els.recvAcceptAll.disabled = true; return; }
+  els.recvAcceptAll.disabled = running;
+  els.recvList.innerHTML = recvItems.map(it => `
+    <div class="an-recv-row" data-idx="${it.idx}" style="display:flex; align-items:center; gap:8px; padding:4px 0; border-top:1px solid #f4f4f5; font-size:12px;">
+      <span style="font-weight:600; max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(it.userName || it.blogId || '?')}</span>
+      ${it.blogId ? `<a target="_blank" href="https://blog.naver.com/${escapeHtml(it.blogId)}" style="color:#71717a;">@${escapeHtml(it.blogId)}</a>` : ''}
+      <span style="flex:1; color:#52525b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(it.message || '')}">${escapeHtml(it.message || '')}</span>
+      ${it.done ? `<span class="rp-tag ${it.done === 'accepted' ? 'submitted' : ''}" style="${it.done === 'accepted' ? '' : 'background:#fef2f2;color:#b91c1c'}">${it.done === 'accepted' ? '✓ 수락' : escapeHtml(it.reason || '실패')}</span>`
+                : `<button class="an-recv-accept" type="button" style="font-size:11px;">수락</button>`}
+    </div>`).join('');
+}
+
+async function acceptReceivedOne(it) {
+  if (!recvTabId) return { ok: false, reason: 'no-tab' };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: recvTabId, allFrames: true },
+      func: acceptReceivedRequestPageScript,
+      args: [it.idx],
+    });
+    const found = results.map(x => x.result).filter(Boolean);
+    const res = found.find(x => x.status !== 'no-button') || found[0] || { ok: false, status: 'failed', reason: '결과 없음' };
+    it.done = res.ok ? 'accepted' : 'failed';
+    it.reason = res.reason || res.status;
+    return res;
+  } catch (e) {
+    it.done = 'failed'; it.reason = e.message;
+    return { ok: false, status: 'failed', reason: e.message };
+  }
+}
+
+async function runAcceptAll() {
+  const targets = recvItems.filter(it => !it.done);
+  if (!targets.length) { setRecvStatus('수락할 항목 없음', 'err'); return; }
+  if (!(await confirmDialog(`받은 서로이웃 신청 ${targets.length}건을 모두 수락합니다.`, { okText: '전체 수락' }))) return;
+  running = true; els.stop.hidden = false; updateSelCount(); renderReceived();
+  let done = 0, failed = 0;
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      if (!running) break;
+      const it = targets[i];
+      setRecvStatus(`수락 중 (${i + 1}/${targets.length}) — ${it.userName || it.blogId}`);
+      const res = await acceptReceivedOne(it);
+      renderReceived();
+      if (res.ok) done++;
+      else if (res.status === 'blocked') { setRecvStatus(`네이버 제한 — 정지 (${res.reason || ''})`, 'err'); failed++; break; }
+      else failed++;
+      if (i < targets.length - 1) await interruptibleWait(1500 + Math.random() * 2500);
+    }
+    setRecvStatus(`${running ? '전체 수락 완료' : '중지됨'} — 수락 ${done} / 실패 ${failed}`, failed ? '' : 'ok');
+  } finally {
+    running = false; els.stop.hidden = true; updateSelCount(); renderReceived();
   }
 }
 
@@ -726,6 +1302,12 @@ els.copyMsg.addEventListener('click', async () => {
 els.message.addEventListener('blur', async () => {
   await setAddNeighborMessage(els.message.value || '');
 });
+// blur 만으로는 상자에 커서를 둔 채 확장을 새로고침하면 저장이 안 된다 — 입력 즉시(디바운스) 저장.
+let msgSaveTimer = null;
+els.message.addEventListener('input', () => {
+  clearTimeout(msgSaveTimer);
+  msgSaveTimer = setTimeout(() => setAddNeighborMessage(els.message.value || ''), 400);
+});
 
 els.list.addEventListener('click', async (e) => {
   const t = e.target;
@@ -784,6 +1366,37 @@ els.list.addEventListener('click', async (e) => {
     return;
   }
 
+  // ── 이웃 신청: 폼 바로 열기 + 메시지 복사 + 완료 표시 (한 번에) ──
+  // 네이버는 신청 제출 자체를 자동화로 막으므로, 최대한 빠른 '수동 1클릭' 흐름으로.
+  //   BuddyAddForm 직행 → 붙여넣기(Cmd/Ctrl+V) → 신청. 폼 열면 낙관적으로 완료 표시(완료 취소 가능).
+  if (t.classList.contains('an-c-request')) {
+    const msg = (els.message.value || '').trim();
+    if (msg) { try { await navigator.clipboard.writeText(msg); } catch (_) {} }
+    // 폼 URL 직접 진입은 차단 페이지가 뜨므로(2026-10) 블로그 홈을 연다 — 거기서 "이웃추가" 클릭.
+    const url = BLOG_HOME_URL(r.blogId);
+    try { chrome.tabs.create({ url, active: true }); } catch (_) { window.open(url, '_blank'); }
+    r.requestedAt = Date.now();
+    r.requestStatus = 'manual';
+    r.selected = false;
+    persistSoon();
+    updateCard(blogId);
+    setStatus(`블로그 열림 · 메시지 복사됨 — "이웃추가" 누르고 붙여넣어 신청하세요 (${r.userName || blogId})`, 'ok');
+    return;
+  }
+  if (t.classList.contains('an-c-autorequest')) {
+    if (running) { setStatus('이미 실행 중', 'err'); return; }
+    running = true; els.stop.hidden = false; updateSelCount();
+    setStatus(`자동 신청 중 — ${r.userName || blogId}`);
+    try {
+      const res = await autoRequestOne(blogId);
+      setStatus(describeRequestResult(r, res), res.ok ? 'ok' : res.status === 'already-neighbor' ? '' : 'err');
+      updateCard(blogId);
+    } finally {
+      running = false; els.stop.hidden = true; updateSelCount();
+    }
+    return;
+  }
+
   // ── 이웃 신청 상태 ── (배치 중에도 카드 단위 갱신으로 충돌 방지)
   if (t.classList.contains('an-c-mark')) {
     r.requestedAt = Date.now();
@@ -793,6 +1406,7 @@ els.list.addEventListener('click', async (e) => {
     setStatus(`신청 완료 표시 — ${r.userName || blogId}`, 'ok');
   } else if (t.classList.contains('an-c-unrequest')) {
     r.requestedAt = null;
+    r.requestStatus = null;
     persistSoon();
     updateCard(blogId);
   } else if (t.classList.contains('an-c-exclude')) {
@@ -836,7 +1450,7 @@ els.list.addEventListener('input', (e) => {
 els.selectAll.addEventListener('change', () => {
   const want = els.selectAll.checked;
   for (const r of rows.values()) {
-    if (isCommentActionable(r)) r.selected = want;
+    if (isPending(r)) r.selected = want;
   }
   render();
 });
@@ -860,7 +1474,7 @@ els.rangePick.addEventListener('click', () => {
   let n = 0;
   for (let i = from - 1; i <= to - 1 && i < list.length; i++) {
     const r = list[i];
-    if (!isCommentActionable(r)) continue;
+    if (!isPending(r)) continue;
     r.selected = true; n++;
   }
   setStatus(`${from}~${to}번 중 ${n}명 선택`, n > 0 ? 'ok' : 'err');
@@ -877,6 +1491,26 @@ els.rangeClear.addEventListener('click', () => {
 
 els.genSel.addEventListener('click', runBatchGenerate);
 els.autoSel.addEventListener('click', runBatchAutoComment);
+els.reqSel?.addEventListener('click', runBatchAutoRequest);
+els.reqDelay?.addEventListener('change', () => { try { localStorage.setItem('an_req_delay', els.reqDelay.value); } catch (_) {} });
+els.recvLoad?.addEventListener('click', loadReceived);
+els.recvAcceptAll?.addEventListener('click', runAcceptAll);
+els.recvList?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.an-recv-accept');
+  if (!btn) return;
+  if (running) { setRecvStatus('이미 실행 중', 'err'); return; }
+  const idx = Number(btn.closest('.an-recv-row')?.dataset.idx);
+  const it = recvItems.find(x => x.idx === idx);
+  if (!it) return;
+  running = true; els.stop.hidden = false; updateSelCount();
+  try {
+    const res = await acceptReceivedOne(it);
+    setRecvStatus(res.ok ? `수락 — ${it.userName || it.blogId}` : `실패 — ${it.userName || it.blogId} (${res.reason || res.status})`, res.ok ? 'ok' : 'err');
+    renderReceived();
+  } finally {
+    running = false; els.stop.hidden = true; updateSelCount();
+  }
+});
 
 els.stop.addEventListener('click', async () => {
   running = false;

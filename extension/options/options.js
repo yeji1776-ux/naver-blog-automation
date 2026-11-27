@@ -1,10 +1,11 @@
+import { getTelegram, saveTelegram, findChatId, sendPlain } from '../lib/telegram.js';
 import { getSettings, saveSettings, getBatchPacing, setBatchPacing, getHiddenTabs, setHiddenTabs } from '../lib/settings.js';
-import { generate } from '../lib/gemini.js';
+import { generate, USAGE_KEY } from '../lib/gemini.js';
 
-// 확장 버전 표기(형상관리) — manifest.json의 version이 정본. 웹앱/서버 버전과 별개로 관리.
+// 설정 페이지 제목 옆 버전 표기
 {
-  const el = document.getElementById('extVersion');
-  if (el) el.textContent = '하레 블로그 도우미 v' + chrome.runtime.getManifest().version;
+  const verEl = document.getElementById('opt-ver');
+  if (verEl) verEl.textContent = 'v' + chrome.runtime.getManifest().version;
 }
 
 // 사이드패널 탭 정의 — sidepanel.html의 data-tab과 동일하게 유지할 것.
@@ -68,7 +69,44 @@ async function init() {
   $cooldownMin.value = pacing.cooldownMin;
   buildTabToggles(await getHiddenTabs());
   $bridgeEnabled.checked = !!(await chrome.storage.local.get('spike_bridge_enabled')).spike_bridge_enabled;
+  const tg = await getTelegram();
+  $tgToken.value = tg.token;
+  $tgChat.value = tg.chatId;
 }
+
+// ── 텔레그램 ──
+const $tgToken = document.getElementById('tgToken');
+const $tgChat = document.getElementById('tgChat');
+// 토큰을 채팅 ID 칸에 붙여넣는 실수 → 위 칸으로 옮긴다
+function fixTgFields() {
+  const v = $tgChat.value.replace(/\s+/g, '');
+  if (/^\d+:[\w-]+$/.test(v)) { $tgToken.value = v; $tgChat.value = ''; return true; }
+  $tgToken.value = $tgToken.value.replace(/\s+/g, '');
+  return false;
+}
+$tgChat.addEventListener('change', () => { if (fixTgFields()) tgStatus('토큰을 위 칸으로 옮겼어요 — 이제 "채팅 ID 찾기"를 누르세요', true); });
+const tgStatus = (t, ok) => { const el = document.getElementById('tgStatus'); el.textContent = t; el.style.color = ok === false ? '#dc2626' : ok ? '#16a34a' : ''; };
+document.getElementById('tgFind').addEventListener('click', async () => {
+  fixTgFields();
+  const token = $tgToken.value.trim();
+  if (!token) { tgStatus('봇 토큰부터 넣으세요', false); return; }
+  try {
+    tgStatus('찾는 중...');
+    const r = await findChatId(token);
+    if (!r) { tgStatus('대화가 없어요 — 텔레그램에서 내 봇에게 아무 메시지나 보낸 뒤 다시 누르세요', false); return; }
+    $tgChat.value = r.chatId;
+    await saveTelegram({ token, chatId: r.chatId });
+    tgStatus(`찾았어요 (${r.name || r.chatId}) — 저장됨`, true);
+  } catch (e) { tgStatus(e.message, false); }
+});
+document.getElementById('tgTest').addEventListener('click', async () => {
+  try {
+    fixTgFields();
+    await saveTelegram({ token: $tgToken.value, chatId: $tgChat.value });
+    await sendPlain('하레 블로그 도우미 연결 확인 ✅');
+    tgStatus('보냈어요 — 폰 텔레그램을 확인하세요', true);
+  } catch (e) { tgStatus(e.message, false); }
+});
 
 document.getElementById('save').addEventListener('click', async () => {
   const hidden = collectHiddenTabs();
@@ -84,6 +122,7 @@ document.getElementById('save').addEventListener('click', async () => {
   });
   await setBatchPacing({ chunkSize: $chunkSize.value, cooldownMin: $cooldownMin.value });
   await setHiddenTabs(hidden);
+  await saveTelegram({ token: $tgToken.value, chatId: $tgChat.value });
   // 서버 연동 토글 저장 + 백그라운드에 즉시 반영 요청.
   await chrome.storage.local.set({ spike_bridge_enabled: $bridgeEnabled.checked });
   try { chrome.runtime.sendMessage({ type: 'BRIDGE_REINIT' }, () => void chrome.runtime.lastError); } catch (_) {}
@@ -228,3 +267,42 @@ import('../lib/settings.js').then(({ getGuestMode, setGuestMode }) => {
     await setGuestMode($guest.checked);
   });
 });
+
+// ── Gemini 사용량 ──────────────────────────────────────────────
+const USAGE_PRICE = {   // 달러 / 100만 토큰 (thinking은 출력 단가)
+  'gemini-2.5-flash': { in: 0.30, out: 2.50 },
+  'gemini-2.5-flash-lite': { in: 0.10, out: 0.40 },
+  'gemini-2.0-flash': { in: 0.10, out: 0.40 },
+};
+const USAGE_LABELS = { draft: '초안 작성', draftcheck: '초안 분석', analyze: '순위·진단', recover: '누락 복구', reply: '내 글 답글', overseas: '해외 포스팅', visitback: '이웃 답방', neighbor: '이웃 새글', friendfeed: '친구 새글', addneighbor: '서이추', options: '설정', etc: '기타' };
+async function renderUsage() {
+  const out = document.getElementById('usageOut');
+  if (!out) return;
+  const days = Number(document.getElementById('usageRange')?.value || 7);
+  const all = (await chrome.storage.local.get(USAGE_KEY))[USAGE_KEY] || {};
+  const keys = Object.keys(all).sort().slice(-days);
+  const agg = {};
+  for (const d of keys) for (const [k, v] of Object.entries(all[d])) {
+    const [label, model] = k.split('|');
+    const p = USAGE_PRICE[model] || USAGE_PRICE['gemini-2.5-flash'];
+    const a = agg[label] ||= { calls: 0, in: 0, out: 0, think: 0, cost: 0 };
+    a.calls += v.calls; a.in += v.in; a.out += v.out; a.think += v.think;
+    a.cost += (v.in * p.in + (v.out + v.think) * p.out) / 1e6;
+  }
+  const rows = Object.entries(agg).sort((x, y) => y[1].cost - x[1].cost);
+  if (!rows.length) { out.textContent = '아직 기록이 없어요. (이 기능을 넣은 뒤부터 쌓여요)'; return; }
+  const fmt = (n) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
+  const total = rows.reduce((t, [, a]) => t + a.cost, 0);
+  out.innerHTML = `<table style="border-collapse:collapse;width:100%;">
+    <tr style="text-align:left;color:#71717a;"><th>기능</th><th>호출</th><th>입력</th><th>출력</th><th>thinking</th><th>예상 $</th></tr>
+    ${rows.map(([l, a]) => `<tr style="border-top:1px solid #f4f4f5;"><td>${USAGE_LABELS[l] || l}</td><td>${a.calls}</td><td>${fmt(a.in)}</td><td>${fmt(a.out)}</td><td>${fmt(a.think)}</td><td>$${a.cost.toFixed(3)}</td></tr>`).join('')}
+    <tr style="border-top:2px solid #e4e4e7;font-weight:600;"><td>합계</td><td colspan="4"></td><td>$${total.toFixed(3)} (약 ${Math.round(total * 1450).toLocaleString()}원)</td></tr>
+  </table>`;
+}
+document.getElementById('usageRange')?.addEventListener('change', renderUsage);
+document.getElementById('usageRefresh')?.addEventListener('click', renderUsage);
+document.getElementById('usageClear')?.addEventListener('click', async () => {
+  await chrome.storage.local.remove(USAGE_KEY);
+  renderUsage();
+});
+renderUsage();

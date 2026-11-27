@@ -14,6 +14,7 @@ const NO_SYNC = new Set([
   'gemini_api_key', 'spike_bridge_enabled', CURSOR_KEY,
   'style_store_v2',        // 스타일 학습 샘플(큼, 방문댓글엔 미사용)
   'analysis_history_v1',   // 분석 이력(큼, 로컬 전용)
+  'gemini_usage_v1',       // Gemini 사용량 계측(로컬 전용, 호출마다 바뀜)
 ]);
 
 // 서버에서 방금 써넣은 값 기억(에코 판별). store → JSON 문자열.

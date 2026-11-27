@@ -121,10 +121,13 @@
 
       <div class="az-row" style="margin-top:10px;">
         <label class="az-opt"><input type="checkbox" id="az-use-gemini" checked /> Gemini 형태소·키워드 분석 포함</label>
-        <button id="copy-fix" class="az-btn small" type="button" style="margin-left:auto;">복사하기</button>
+        <button id="send-final" class="az-btn small" type="button" style="margin-left:auto;" title="입력칸 글을 초안 작성 탭의 해당 초안 2차로 보내요">📤 초안 작성 2차로 보내기</button>
+        <button id="copy-fix" class="az-btn small" type="button">복사하기</button>
         <button id="az-run" class="az-btn az-btn-primary" type="button">분석하기</button>
       </div>
       <div id="az-status" class="status"></div>
+      <div id="az-spotner" class="status" hidden></div>
+      <div id="az-beauty" class="status" hidden></div>
     </div>
 
     <div id="az-results" class="az-wrap hidden">
@@ -163,6 +166,17 @@
         <div class="chips" id="missing-chips"></div>
         <div class="az-section-title" style="margin-top:8px;">과다 반복 (어뷰징 주의)</div>
         <div class="chips" id="overused-chips"></div>
+      </div>
+
+      <div class="az-card hidden" id="card-traffic">
+        <h3>🔥 유입 점검 <span id="traffic-score" class="hist-badge" style="margin-left:auto;"></span></h3>
+        <div id="traffic-verdict" class="diag" style="border-left-color:#f59e0b;white-space:pre-wrap;font-size:12px;color:#27272a;"></div>
+        <div class="az-diag" id="traffic-checks" style="margin-top:6px;"></div>
+        <div id="traffic-kw-wrap" style="margin-top:8px;">
+          <div class="az-section-title">대표 검색어 폭</div>
+          <div id="traffic-kw" style="font-size:12px;"></div>
+        </div>
+        <div class="az-note" id="traffic-source"></div>
       </div>
 
       <div class="az-card hidden" id="card-ai">

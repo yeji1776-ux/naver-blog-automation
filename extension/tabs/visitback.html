@@ -38,6 +38,7 @@
         <button type="button" class="rp-filter-btn" data-filter="all">전체</button>
         <button type="button" class="rp-filter-btn active" data-filter="incomplete">미완료만</button>
         <button type="button" class="rp-filter-btn" data-filter="complete">완료만</button>
+        <button type="button" class="rp-filter-btn" data-filter="skipped" title="이미 내 댓글이 있어서 최신글엔 답방 못 간 사람들 — 다른 글로 답방 가기">건너뜀</button>
         <button type="button" class="rp-filter-btn" data-filter="excluded">제외됨</button>
       </div>
 
@@ -95,6 +96,17 @@
       <button id="vb-reset" type="button" class="rp-reset-btn" title="이웃 답방 기록 삭제">🗑 리셋</button>
       <div id="vb-status" class="status"></div>
     </header>
+
+    <details id="vb-voice" style="margin:6px 12px;font-size:12px;">
+      <summary style="cursor:pointer;color:#52525b;">내 댓글 말투 샘플 <span id="vb-voice-count"></span> — 맞춤 댓글이 이 말투를 따라 써요</summary>
+      <div style="color:#71717a;font-size:11px;margin:4px 0;">생성된 댓글을 고쳐서 등록하면 고친 문장이 자동으로 여기 쌓여요(최근 30개). 앞쪽 12개를 말투 예시로 써요. 내용은 매번 그 글 본문으로 새로 씁니다.</div>
+      <ul id="vb-voice-list" style="list-style:none;padding:0;margin:4px 0;max-height:220px;overflow:auto;"></ul>
+      <div style="display:flex;gap:6px;margin-top:4px;">
+        <input id="vb-voice-new" type="text" placeholder="내가 실제로 단 댓글 붙여넣기" style="flex:1;min-width:0;padding:4px 6px;border:1px solid #d4d4d8;border-radius:4px;" />
+        <button id="vb-voice-add" type="button">추가</button>
+        <button id="vb-voice-reset" type="button">처음 6개로</button>
+      </div>
+    </details>
 
     <main id="vb-list" class="reply-posts">
       <div class="rp-empty">상단 "불러오기"를 눌러 시작하세요.</div>

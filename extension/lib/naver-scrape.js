@@ -403,6 +403,11 @@ function htmlToText(html) {
     .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
+    // 표·리스트는 셀/항목 경계를 살려야 한다. 안 그러면 메뉴판 표가
+    // "치즈돈까스13000왕돈까스14000"처럼 한 줄로 붙어 가격을 못 읽는다.
+    .replace(/<\/t[dh]>/gi, '\t')
+    .replace(/<\/tr>/gi, '\n')
+    .replace(/<\/(li|h[1-6]|figcaption)>/gi, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
@@ -410,7 +415,8 @@ function htmlToText(html) {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/[ \t]{2,}/g, ' ')      // 에디터 들여쓰기로 생긴 연속 공백 축소
+    .replace(/ {2,}/g, ' ')          // 에디터 들여쓰기로 생긴 연속 공백 축소(표 구분 \t는 보존)
+    .replace(/\t{2,}/g, '\t')
     .replace(/^[ \t]+/gm, '')         // 줄 앞 들여쓰기 제거
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n');

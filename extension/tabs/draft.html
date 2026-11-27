@@ -17,10 +17,181 @@
           <span class="hamburger-label">초안 목록 (<span id="draft-count">0</span>)</span>
         </button>
         <button id="draft-new" type="button" class="draft-new-btn" title="모든 입력·결과를 비우고 새로 시작">＋ 새 초안</button>
-        <button id="draft-save" type="button" class="draft-save-btn" title="현재 입력을 주제명으로 저장">💾 저장</button>
       </div>
 
-      <details class="style-box">
+      <!-- ① 어떤 글 -->
+      <div class="dz-step" id="step-kind">
+        <div class="dz-step-head"><span class="dz-num">1</span>어떤 글인가요</div>
+        <div class="dz-seg" role="radiogroup" aria-label="글 유형">
+          <label><input type="radio" name="postType" value="normal" checked /> 일반글</label>
+          <label><input type="radio" name="postType" value="sponsor" /> 협찬글</label>
+        </div>
+        <div class="dz-pills" id="kind-groups"></div>
+        <div class="dz-pills dz-pills-sub" id="kind-subs" hidden></div>
+        <select id="content-kind" hidden>
+          <option value="place" selected>맛집·장소 후기</option>
+          <option value="product-review">제품 리뷰 (단일)</option>
+          <option value="product-compare">제품 비교 (2~3개)</option>
+          <option value="product-roundup">제품 추천 (TOP N)</option>
+          <option value="spotner">파이브스팟 스팟트너 후기</option>
+          <optgroup label="뷰티 후기">
+            <option value="beauty-esthetic">뷰티 — 에스테틱·피부관리</option>
+            <option value="beauty-headspa">뷰티 — 헤드스파</option>
+            <option value="beauty-hair">뷰티 — 헤어 (커트·펌·염색)</option>
+            <option value="beauty-lash">뷰티 — 속눈썹펌</option>
+            <option value="beauty-nail">뷰티 — 네일</option>
+          </optgroup>
+          <optgroup label="스터디 후기">
+            <option value="study-cafe">스터디 — 카공 카페</option>
+            <option value="study-studycafe">스터디 — 스터디카페</option>
+          </optgroup>
+        </select>
+  <div id="spotner-fields" class="sponsor-box" hidden>
+          <h3>스팟트너 조건</h3>
+          <span style="font-size:11px;color:#71717a;">쿠폰 코드·링크·혜택·안내 문구는 한 번 고치면 다음 글에도 그대로 기억해요. 지점명·이용 상황은 글마다 바꿔 주세요 — 지점 글끼리 겹치지 않게 하는 축이에요.</span>
+          <label class="field">
+            <span>지점명</span>
+            <input id="spt-branch" type="text" placeholder="예: 파이브스팟 강남점" />
+          </label>
+          <label class="field">
+            <span>이번 글의 이용 상황</span>
+            <select id="spt-usecase">
+              <option value="allday">하루 종일 작업 (재택 탈출)</option>
+              <option value="meeting">미팅·통화 사이 몇 시간</option>
+              <option value="night">퇴근 후·주말 작업</option>
+              <option value="study">카공·스터디카페 대신</option>
+              <option value="focus">마감·집중 작업 하나 끝내기</option>
+            </select>
+          </label>
+          <div class="field">
+            <span>현장 체크리스트 <span id="spt-check-count" style="color:#71717a;font-weight:400;"></span></span>
+            <div class="hint" style="margin:2px 0 6px;">겪은 것만 체크하고 아래 칸에 짧게 적으세요(숫자·장소·한 말 위주). 적은 내용이 수기에 붙어 초안에 반영돼요. ★는 지금 고른 이용 상황에서 특히 중요한 항목이에요. 아쉬운 점은 1개 이상 적어주세요.</div>
+            <div id="spt-checklist"></div>
+          </div>
+          <label class="field">
+            <span>쿠폰 코드</span>
+            <input id="spt-code" type="text" />
+          </label>
+          <label class="field">
+            <span>9,900원 이벤트 링크</span>
+            <input id="spt-event-link" type="url" />
+          </label>
+          <label class="field">
+            <span>내 쿠폰 다운로드 링크 (비우면 안 넣음)</span>
+            <input id="spt-personal-link" type="url" />
+          </label>
+          <label class="field">
+            <span>혜택 사실 (한 줄에 하나 — 여기 적힌 숫자만 씀)</span>
+            <textarea id="spt-benefits" rows="6"></textarea>
+          </label>
+          <label class="field">
+            <span>필수 안내 문구 (토씨 그대로 들어감)</span>
+            <textarea id="spt-notice" rows="3"></textarea>
+          </label>
+          <label class="field">
+            <span>이미 쓴 파이브스팟 글 제목 (한 줄에 하나 — 겹치지 않게)</span>
+            <textarea id="spt-prev" rows="3" placeholder="예: 강남역 공유오피스 파이브스팟 강남점, 1일권 9,900원으로 미팅 사이 3시간"></textarea>
+          </label>
+          <button id="spt-reset" type="button" style="align-self:flex-start;">기본값으로 되돌리기</button>
+        </div>
+      </div>
+
+      <!-- ② 주제·키워드 -->
+      <div class="dz-step" id="step-kw">
+        <div class="dz-step-head"><span class="dz-num">2</span>주제·키워드</div>
+        <label class="dz-field">
+          <span>주제 / 제목 후보 <em>선택</em></span>
+          <input id="topic" type="text" placeholder="예: 신혼부부의 첫 광교 OO식당 방문" />
+        </label>
+        <div class="dz-field" id="target-kw-field">
+          <span>제목 키워드 <em>첫 번째가 제목 맨 앞</em></span>
+          <input id="target-kw" type="text" placeholder="예: 삼각지역 술집" />
+          <span>본문 키워드 <em>본문·해시태그에 자연스럽게</em></span>
+          <input id="body-kw" type="text" placeholder="예: 용산 술집, 해물찜, 어묵바" />
+          <div class="hint">사람들이 실제로 치는 "동네+업종"으로. 콤마로 여러 개.</div>
+        </div>
+  <div id="sponsor-fields" class="sponsor-box" hidden>
+          <h3>협찬 조건</h3>
+          <label class="field">
+            <span>필수 키워드 (콤마 구분)</span>
+            <input id="sp-keywords" type="text" placeholder="예: 광교맛집, 분위기좋은식당" />
+          </label>
+          <label class="field">
+            <span>필수 해시태그 (콤마 구분)</span>
+            <input id="sp-hashtags" type="text" placeholder="예: #광교맛집, #분위기맛집" />
+          </label>
+          <label class="field">
+            <span>할인쿠폰 / 혜택</span>
+            <textarea id="sp-coupon" rows="2" placeholder="예: 블로그 보고 왔다고 하면 음료 1잔 무료 (10월 31일까지)"></textarea>
+          </label>
+          <label class="field">
+            <span>추가 조건</span>
+            <textarea id="sp-extra" rows="2" placeholder="예: 사진 5장 이상, 링크 본문 중간 삽입"></textarea>
+          </label>
+        </div>
+      </div>
+
+      <!-- ③ 내 경험 -->
+      <div class="dz-step" id="step-exp">
+        <div class="dz-step-head"><span class="dz-num">3</span>내 경험 <em>AI는 이 내용만 각색해요</em></div>
+        <label class="dz-field">
+          <textarea id="userBody" rows="10" placeholder="에피소드·사장님 멘트·가격·메뉴 등 사실을 자유롭게 적으세요. (없는 사실은 지어내지 않아요)"></textarea>
+        </label>
+        <details id="taste-terms-box" class="dz-fold dz-fold-sub">
+        <summary style="font-size:12px;">맛 표현 사전 — 단어가 기억 안 날 때</summary>
+        <div class="hint" style="margin:4px 0 6px;">누르면 본문 커서 자리에 들어가요. 실제로 느낀 것만 골라 쓰고, 어떤 메뉴가 어땠는지 붙여 적으면("고기가 결대로 찢어짐") 글이 구체적이 돼요. "살살 녹는" 같은 상투구는 일부러 뺐어요.</div>
+        <div id="taste-terms"></div>
+      </details>
+  <div id="beauty-fields" class="sponsor-box" hidden>
+          <h3><span id="beauty-check-title">시술 체크리스트</span> <span id="beauty-check-count" style="color:#71717a;font-weight:400;font-size:12px;"></span></h3>
+          <div id="beauty-check-hint" class="hint" style="margin:2px 0 6px;"></div>
+          <div id="beauty-checklist"></div>
+          <details id="beauty-terms-box" style="margin-top:8px;">
+            <summary style="font-size:12px;cursor:pointer;">용어 사전 — 단어가 기억 안 날 때</summary>
+            <div class="hint" style="margin:4px 0 6px;">누르면 마지막으로 쓰던 칸(체크리스트 메모나 본문)에 단어가 들어가요. 실제로 받은 것만 골라 쓰세요.</div>
+            <div id="beauty-terms"></div>
+          </details>
+        </div>
+      </div>
+
+      <!-- ④ 정보 -->
+      <div class="dz-step" id="step-info">
+        <div class="dz-step-head"><span class="dz-num">4</span><span id="step-info-title">가게 정보</span> <em>정보 박스에 들어가요</em></div>
+  <div id="product-fields" class="sponsor-box" hidden>
+          <h3>제품 정보</h3>
+          <span id="product-hint" style="font-size:11px;color:#71717a;">상세페이지 링크를 넣고 "링크 분석"을 누르면 제품 정보를 자동으로 읽어와요(쿠팡·스마트스토어 등). 직접 적어도 됩니다. 비교·추천이면 "+ 제품 추가"로 링크마다 하나씩. (없는 스펙·가격은 지어내지 않아요)</span>
+          <div id="product-list"></div>
+          <button id="product-add" type="button" style="align-self:flex-start;margin-top:2px;">+ 제품 추가</button>
+          <label class="field" style="flex-direction:row;align-items:center;gap:6px;margin-top:6px;">
+            <input id="product-ocr" type="checkbox" style="width:auto;" checked />
+            <span style="margin:0;">상세 이미지 속 글자도 읽기 (상세컷 OCR — 정보 많아지지만 조금 느려요)</span>
+          </label>
+          <label class="field" style="flex-direction:row;align-items:center;gap:6px;margin-top:8px;">
+            <input id="shopping-connect" type="checkbox" style="width:auto;" />
+            <span style="margin:0;">쇼핑커넥트 링크 자리표시 넣기 ([쇼핑커넥트 링크] — 실제 링크·고지는 직접 삽입)</span>
+          </label>
+        </div>
+
+        <details class="dz-fold" id="place-info-box">
+        <summary>주소·영업시간·주차 <em class="dz-sub">직접 적거나 플레이스 내용 붙여넣기</em> <span id="place-info-badge" class="badge-inline"></span></summary>
+        <textarea id="place-info" rows="7" placeholder="한 줄에 하나씩 적으세요. 정보 박스에 그대로 들어가요.&#10;영업시간 매일 10:30 - 20:00&#10;휴무 매주 월요일&#10;주차 건물 1층 무료&#10;전화 0507-0000-0000&#10;주소 서울 용산구 ○○로 00&#10;교통 신용산역 2번 출구 도보 5분"></textarea>
+      </details>
+        <details class="dz-fold" id="menu-box">
+        <summary><span id="menu-title">메뉴·가격</span> <span id="menu-badge" class="badge-inline"></span></summary>
+        <textarea id="menu-price" rows="8" placeholder="메뉴명과 가격을 한 줄에 하나씩 적으세요. 정보 박스·본문에 그대로 반영돼요.&#10;해물찜(중) 45,000원&#10;어묵바 12,000원"></textarea>
+      </details>
+      </div>
+
+      <div class="dz-actions">
+        <div class="actions">
+          <button id="draft-save" type="button" class="draft-save-btn" title="현재 입력·초안을 주제명으로 저장">💾 저장</button>
+          <button id="generate" class="primary" title="1차 작성 → 분석 → 개선한 2차까지 한 번에 (30~60초)">초안 작성</button>
+        </div>
+        <div id="status" class="status"></div>
+        <div id="analyze-summary" class="status" hidden style="white-space:pre-wrap;"></div>
+      </div>
+
+      <details class="dz-fold" id="style-box">
         <summary>스타일 학습 글 (<span id="style-count">0</span>개 저장됨)</summary>
         <div class="style-controls">
           <label class="inline">
@@ -37,85 +208,9 @@
         <ul id="style-list" class="style-list"></ul>
         <div class="hint">제목과 본문을 함께 학습합니다. 오래된 글은 개별 삭제 후 다시 불러와 갱신하세요.</div>
       </details>
-
-      <fieldset>
-        <legend>글 유형</legend>
-        <label><input type="radio" name="postType" value="normal" checked /> 일반글</label>
-        <label><input type="radio" name="postType" value="sponsor" /> 협찬글</label>
-      </fieldset>
-
-      <div class="field" style="border:1px solid #e4e4e7;border-radius:8px;padding:10px;background:#fafafa;">
-        <span style="font-weight:600;">🔎 가게 이름으로 상위 글 키워드 분석</span>
-        <div style="font-size:11px;color:#71717a;margin:4px 0 6px;">글 쓰기 전, 가게 이름(또는 검색어)을 넣으면 <b>지금 상위에 있는 글들이 노린 대표 검색어</b>를 역추출해 추천해요. 경쟁 낮은 것부터, 눌러서 주제(협찬글은 필수 키워드)에 추가.</div>
-        <div style="display:flex;gap:6px;">
-          <input id="kwr-query" type="text" placeholder="예: 러기지 라운지 안국락커" style="flex:1;min-width:0;" />
-          <button id="kwr-run" type="button">분석</button>
-        </div>
-        <div id="kwr-status" class="status" style="font-size:11px;margin-top:4px;"></div>
-        <div id="kwr-out" style="margin-top:6px;"></div>
-      </div>
-
-      <label class="field" id="target-kw-field">
-        <span>🎯 타겟 키워드 (상위노출 노릴 대표 검색어)</span>
-        <input id="target-kw" type="text" placeholder="예: 삼각지역 고기집 (첫 번째가 대표 검색어 — 제목 앞·본문·해시태그에 강하게 반영)" />
-        <span style="font-size:11px;color:#71717a;margin-top:2px;">위 키워드 분석에서 고르거나 직접 입력. 콤마로 여러 개 가능. 첫 번째를 제목 앞쪽·본문 2~3회·첫 지역 해시태그에 일관되게 넣어요.</span>
-      </label>
-
-      <label class="field">
-        <span>주제 / 제목 후보</span>
-        <input id="topic" type="text" placeholder="예: 신혼부부의 첫 광교 OO식당 방문" />
-      </label>
-
-      <label class="field">
-        <span>내가 직접 적을 본문 (사실 베이스)</span>
-        <textarea id="userBody" rows="10" placeholder="에피소드·사장님 멘트·가격·주소·메뉴 등 사실을 자유롭게 적으세요. AI는 이 내용을 각색만 합니다 (없는 사실 창작 금지)."></textarea>
-      </label>
-
-      <label class="field">
-        <span>참고 자료 (선택) — 플레이스 정보 붙여넣기</span>
-        <textarea id="refs" rows="4" placeholder="네이버 플레이스의 주소·영업시간·주차·메뉴/가격·AI 브리핑 요약을 복사해 붙여넣으세요. 정보 박스·본문에 사실로 반영됩니다.&#10;(URL만 넣으면 내용을 읽지 못해 반영이 약해요 — 텍스트로 붙여넣는 게 정확합니다)"></textarea>
-      </label>
-
-      <div id="sponsor-fields" class="sponsor-box" hidden>
-        <h3>협찬 조건</h3>
-        <label class="field">
-          <span>필수 키워드 (콤마 구분)</span>
-          <input id="sp-keywords" type="text" placeholder="예: 광교맛집, 분위기좋은식당" />
-        </label>
-        <label class="field">
-          <span>필수 해시태그 (콤마 구분)</span>
-          <input id="sp-hashtags" type="text" placeholder="예: #광교맛집, #분위기맛집" />
-        </label>
-        <label class="field">
-          <span>필수 고지 문구</span>
-          <textarea id="sp-disclosure" rows="2" placeholder="본 포스팅은 업체로부터 제품을 제공받아 작성되었습니다."></textarea>
-        </label>
-        <label class="field">
-          <span>고지 위치</span>
-          <select id="sp-disclosure-pos">
-            <option value="상단">상단</option>
-            <option value="하단" selected>하단</option>
-            <option value="상단과 하단">상단과 하단</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>금지어 / 주의사항</span>
-          <textarea id="sp-forbidden" rows="2" placeholder="예: 최저가 표현 금지"></textarea>
-        </label>
-        <label class="field">
-          <span>추가 조건</span>
-          <textarea id="sp-extra" rows="2" placeholder="예: 사진 5장 이상, 링크 본문 중간 삽입"></textarea>
-        </label>
-      </div>
-
-      <div class="actions">
-        <button id="generate" class="primary">1차 초안 생성</button>
-        <button id="regen-final" class="primary" hidden>✨ 2차로 개선 (1차 교정)</button>
-        <button id="regen-stage1" hidden>1차 다시</button>
-      </div>
-
-      <div id="status" class="status"></div>
     </section>
+
+    <div id="col-resizer" class="col-resizer" title="끌어서 입력 칸 너비 조절 · 더블클릭하면 원래대로" role="separator" aria-orientation="vertical"></div>
 
     <section class="output-col">
       <div class="output-header">
@@ -140,20 +235,62 @@
           <label class="inline guest-hide" title="본문 전체를 가운데 정렬 (모바일 최적)">
             <input type="checkbox" id="autotype-center" checked> 가운데 정렬
           </label>
+          <label class="inline guest-hide" title="문장 끝·쉼표·연결어미에서 20자 안팎으로 줄을 나눠 입력 (폰에서 읽기 편하게). 정보 박스·해시태그 줄은 그대로">
+            <input type="checkbox" id="autotype-mobile" checked> 모바일 줄바꿈
+          </label>
+          <label class="inline guest-hide" title="문단 사이(빈 줄)마다 에디터 구분선 — 사진 넣을 자리 표시용. 다 넣은 뒤 지우면 돼요">
+            <input type="checkbox" id="autotype-divider" checked> 문단 구분선
+          </label>
+          <label class="inline guest-hide" title="주소 값 + 2차 칸에서 **문구** 로 감싼 곳을 굵게 (표시는 지우고 입력)">
+            <input type="checkbox" id="autotype-bold" checked> 굵게
+          </label>
+          <label class="inline guest-hide" title="소제목 줄 글자 크기·글씨체. 본문은 에디터 기본(기본서체 15) 그대로. 자동으로 못 찾으면 2차 칸에서 소제목 줄 앞에 ## 를 붙이세요 (그 줄만 소제목, ## 는 지우고 입력)">
+            <input type="checkbox" id="autotype-heading" checked> 소제목
+            <select id="autotype-h-size">
+              <option value="19">19</option>
+              <option value="24">24</option>
+              <option value="28">28</option>
+              <option value="30">30</option>
+              <option value="34" selected>34</option>
+              <option value="38">38</option>
+            </select>
+            <select id="autotype-h-font">
+              <option value="">기본서체</option>
+              <option>나눔고딕</option>
+              <option>나눔명조</option>
+              <option>나눔바른고딕</option>
+              <option>나눔스퀘어</option>
+              <option>마루부리</option>
+              <option>다시시작해</option>
+              <option>바른히피</option>
+              <option selected>우리딸손글씨</option>
+            </select>
+          </label>
+          <label class="inline guest-hide" title="소제목 글자 색 (에디터 팔레트에서 가장 가까운 색). 끄면 색은 안 바꿈">
+            <input type="checkbox" id="autotype-h-color-on"> 색
+            <input type="color" id="autotype-h-color" value="#2f6fde" style="width:28px;height:20px;padding:0;border:none;vertical-align:middle;">
+          </label>
           <button id="copy" disabled>클립보드 복사</button>
-          <button id="autotype" class="guest-hide" disabled title="네이버 글쓰기 본문에 사람처럼 타이핑">✍️ 블로그에 작성</button>
+          <button id="autotype" class="guest-hide" disabled title="글쓰기 페이지를 새 탭으로 열어 제목(초안 첫 줄)·본문을 사람처럼 타이핑하고 임시저장까지 합니다 (발행은 직접)">✍️ 블로그에 작성</button>
           <button id="autotype-stop" class="guest-hide" hidden>중지</button>
+          <button id="autotype-heading-only" class="guest-hide" type="button" title="이미 열린 글쓰기 탭의 소제목(2차 칸 ## 줄)에 크기·글씨체만 입혀요 (글은 다시 안 침)">소제목만 적용</button>
+          <button id="autotype-bold-only" class="guest-hide" type="button" title="이미 열린 글쓰기 탭에 굵게만 — 주소 값 + 2차 칸에서 **문구** 로 감싼 곳">굵게만 적용</button>
         </div>
+        <div id="autotype-status" class="status guest-hide" style="margin-top:4px;"></div>
+        <details id="autotype-debug" class="guest-hide" hidden style="margin-top:4px;font-size:12px;">
+          <summary>서식 실패 진단 (이 내용을 복사해서 알려주세요)</summary>
+          <textarea readonly rows="6" style="width:100%;font-size:11px;"></textarea>
+        </details>
       </div>
 
       <div id="output-view" class="output-split">
         <div class="output-pane">
-          <div class="pane-title">1차 초안 <span class="pane-hint">(여기서 직접 수정 가능)</span></div>
+          <div class="pane-title">1차 초안 <span class="pane-hint">(여기서 직접 수정 가능)</span><span id="count-stage1" class="pane-hint" style="margin-left:auto;"></span></div>
           <pre id="output-stage1" class="output" contenteditable="true" spellcheck="false" data-placeholder="초안을 생성하면 여기에 표시됩니다. 직접 수정한 뒤 복사·블로그 작성에 반영됩니다."></pre>
         </div>
         <div class="pane-resizer" id="pane-resizer" role="separator" aria-label="1차·2차 크기 조절" title="드래그해서 1차·2차 영역 크기 조절"></div>
         <div class="output-pane">
-          <div class="pane-title">최종 (2차) <span class="pane-hint">(여기서 직접 수정 가능)</span></div>
+          <div class="pane-title">최종 (2차) <span class="pane-hint">(여기서 직접 수정 가능)</span><span id="count-final" class="pane-hint" style="margin-left:auto;"></span></div>
           <pre id="output-final" class="output" contenteditable="true" spellcheck="false" data-placeholder="초안을 생성하면 여기에 표시됩니다. 직접 수정한 뒤 복사·블로그 작성에 반영됩니다."></pre>
         </div>
       </div>
@@ -165,6 +302,11 @@
     <div class="draft-panel-header">
       <h3>저장된 초안 목록</h3>
       <button id="draft-panel-close" type="button" class="draft-panel-close" aria-label="닫기">✕</button>
+    </div>
+    <div class="draft-panel-tools" id="draft-tools">
+      <label><input type="checkbox" id="draft-sel-all" /> 전체 선택</label>
+      <button id="draft-del-sel" type="button" disabled>선택 삭제</button>
+      <button id="draft-del-all" type="button">전체 삭제</button>
     </div>
     <ul id="draft-list" class="draft-panel-list"></ul>
   </aside>

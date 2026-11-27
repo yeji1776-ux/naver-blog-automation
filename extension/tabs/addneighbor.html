@@ -19,7 +19,7 @@
 
       <div class="vb-query-group" style="display:flex; align-items:flex-start; gap:8px; padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px; flex:1 1 100%;">
         <label class="inline" style="flex:1; align-items:flex-start;">
-          신청 메시지 — 복사해서 네이버 이웃추가 폼에 붙여넣기
+          신청 메시지 — 자동 신청 시 그대로 입력됨 (수동 신청은 클립보드 복사) · 200자
           <textarea id="an-message" maxlength="200" rows="3"
             style="flex:1; width:100%; padding:6px 8px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px; resize:vertical; font-family:inherit;"></textarea>
         </label>
@@ -71,12 +71,48 @@
         <button id="an-stop" type="button" hidden>중지</button>
       </div>
 
+      <div class="vb-query-group" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; flex:1 1 100%;">
+        <span style="font-size:11px; color:#166534; font-weight:600;">서로이웃 신청</span>
+        <button id="an-req-sel" type="button" disabled title="선택한 미처리 항목에게 차례로 서로이웃 신청을 자동 전송 (폼 탭 열림 → 입력 → 신청 → 닫기)">선택 자동 신청</button>
+        <label class="inline" title="오늘 자동 신청 상한 — 네이버 한도에 걸리기 전에 스스로 멈춤">
+          하루 최대:
+          <input type="number" id="an-req-cap" value="30" min="1" max="100" style="width:56px; padding:4px 6px; border:1px solid #d4d4d8; border-radius:4px; font-size:12px"/>
+        </label>
+        <label class="inline" title="팝업에 메시지를 넣은 뒤 신청 버튼을 누르기 전 대기 — 메시지가 제대로 들어갔는지 확인용">
+          신청 전:
+          <select id="an-req-delay">
+            <option value="0">바로</option>
+            <option value="3000">3초 확인</option>
+            <option value="5000" selected>5초 확인</option>
+            <option value="10000">10초 확인</option>
+            <option value="-1">직접 누르기</option>
+          </select>
+        </label>
+        <span id="an-req-today" style="color:#71717a; font-size:11px;"></span>
+      </div>
+
+      <details class="vb-query-group" style="padding:4px 10px; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; flex:1 1 100%;">
+        <summary style="cursor:pointer; font-size:11px; color:#92400e; font-weight:600;">자동 신청 진단 (실패 시 여기 내용을 복사해 알려주세요)</summary>
+        <textarea id="an-diag" readonly rows="10" spellcheck="false" placeholder="자동 신청을 실행하면 경로별 결과·프레임별 상태·폼 구조가 여기 적힙니다."
+          style="width:100%; margin:6px 0; padding:6px 8px; border:1px solid #d4d4d8; border-radius:4px; font-size:11px; font-family:ui-monospace, Menlo, monospace; resize:vertical; white-space:pre;"></textarea>
+      </details>
+
+      <details class="vb-query-group" style="padding:4px 10px; background:#fafafa; border:1px solid #e4e4e7; border-radius:8px; flex:1 1 100%;">
+        <summary style="cursor:pointer; font-size:11px; color:#3f3f46; font-weight:600;">받은 서로이웃 신청 수락</summary>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:6px 0;">
+          <button id="an-recv-load" type="button" class="primary" title="관리 → 기본설정 → 열린이웃 → 서로이웃 신청 페이지가 열린 탭을 찾아 목록을 읽습니다">받은 신청 불러오기</button>
+          <button id="an-recv-accept-all" type="button" disabled>전체 수락</button>
+          <span id="an-recv-status" class="status" style="flex:1;"></span>
+        </div>
+        <div id="an-recv-list"></div>
+      </details>
+
       <button id="an-reset" type="button" class="rp-reset-btn" title="이웃 추가 기록 삭제">🗑 리셋</button>
       <div id="an-status" class="status"></div>
     </header>
 
     <main id="an-list" class="reply-posts">
-      <div class="rp-empty">상단에 글 URL을 넣고 "댓글자 수집"을 눌러주세요.<br><br>댓글자 목록이 뜨면 각 사람 카드에서 "최신글 댓글"로 Gemini 초안을 만들고 "자동 댓글"로 등록한 뒤, "블로그 열기"로 들어가서 직접 이웃추가하시고 "신청 완료"를 눌러주세요.</div>
+      <div class="rp-empty">상단에 글 URL을 넣고 "댓글자 수집"을 눌러주세요.<br><br>댓글자 목록이 뜨면 각 사람 카드에서 "최신글 댓글"로 Gemini 초안을 만들고 "자동 댓글"로 등록한 뒤, "자동 신청"으로 서로이웃 신청까지 보냅니다 (안 되면 "수동 신청").</div>
     </main>
   </div>
 

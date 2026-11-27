@@ -1,20 +1,23 @@
 import { getSettings, listAnalyses, listDraftInputs } from '../lib/settings.js';
 import { generate } from '../lib/gemini.js';
-import { buildXiaohongshu, buildGoogleReview, buildGoogleReviewKo, buildNaverPlaceReview, buildCatchTableReview, buildXiaohongshuShorten } from '../lib/prompts.js';
+import { buildXiaohongshu, buildGoogleReview, buildGoogleReviewKo, buildNaverPlaceReview, buildKakaoMapReview, buildCatchTableReview, buildXiaohongshuShorten, buildInstagram } from '../lib/prompts.js';
 import { fetchFromUrl } from '../lib/naver-search.js';
+import { sendCopyable, sendPlain } from '../lib/telegram.js';
 
 const XHS_MAX_TOTAL = 1000;   // 샤오홍슈(中文) 결과가 이 길이를 넘으면 압축 패스를 한 번 더 돌린다.
 
 // 생성 가능한 플랫폼(다중 선택). 여기가 유일한 원천 — 체크박스·프롬프트·결과 카드가 전부 이걸 따른다.
 //   hasKo=true  → [외국어] + 「===KO===」 + [한국어 검수번역]을 함께 받아 두 칸으로 보인다.
-//   hasKo=false → 한국어 네이티브(구글 한국어·네이버·캐치테이블)라 역번역 불필요, 한 칸만.
+//   hasKo=false → 한국어 네이티브(구글 한국어·네이버·카카오맵·캐치테이블)라 역번역 불필요, 한 칸만.
 //   sponsor=true → 협찬 대가성 문구(중국어)를 본문 앞에 넣는 대상(샤오홍슈만).
 const PLATFORMS = [
   { key: 'xhs',        label: '샤오홍슈 (中文)',      lang: '小红书 · 简体中文',       icon: '📕', hasKo: true,  sponsor: true,  default: true },
   { key: 'google_en',  label: '구글리뷰 (English)',   lang: 'Google · English',        icon: '⭐', hasKo: true,  sponsor: false, default: true,  foot: '별점은 구글에서 따로 선택하세요. 첫 줄의 추천 별점은 참고용이에요.' },
   { key: 'google_ko',  label: '구글리뷰 (한국어)',    lang: 'Google · 한국어',         icon: '⭐', hasKo: false, sponsor: false, default: false, foot: '별점은 구글에서 따로 선택하세요. 첫 줄의 추천 별점은 참고용이에요.' },
   { key: 'naver',      label: '네이버 플레이스 리뷰', lang: '네이버 지도 방문자 리뷰', icon: '📗', hasKo: false, sponsor: false, default: false },
+  { key: 'kakao',      label: '카카오맵 후기',        lang: '카카오맵 · 장소 후기',    icon: '💛', hasKo: false, sponsor: false, default: false },
   { key: 'catchtable', label: '캐치테이블 리뷰',      lang: 'CATCH TABLE',             icon: '🍽️', hasKo: false, sponsor: false, default: false },
+  { key: 'instagram',  label: '인스타그램 캡션',      lang: 'Instagram · 한국어',      icon: '📸', hasKo: false, sponsor: false, default: false, foot: '훅+본문+해시태그 형식. 협찬 표기는 하레가 이미지/문구로 직접 넣으세요.' },
 ];
 
 // 플랫폼별 프롬프트 빌더 선택.
@@ -24,7 +27,9 @@ function buildPrompt(key, src) {
     case 'google_en': return buildGoogleReview(src);
     case 'google_ko': return buildGoogleReviewKo(src);
     case 'naver': return buildNaverPlaceReview(src);
+    case 'kakao': return buildKakaoMapReview(src);
     case 'catchtable': return buildCatchTableReview(src);
+    case 'instagram': return buildInstagram(src);
     default: return buildGoogleReview(src);
   }
 }
@@ -231,7 +236,8 @@ function setBusy(on, label) {
 // 결과 카드 하나의 HTML. hasKo면 [게시용 | 한국어 검수] 두 칸, 아니면 한 칸.
 function cardHtml(p) {
   const head = `<div class="ov-card-head"><h3>${p.icon} ${esc(p.label)} <span class="lang">${esc(p.lang)}</span></h3>` +
-    `<button class="ov-btn small" type="button" data-copy="ov-out-${p.key}">복사</button></div>`;
+    `<span><button class="ov-btn small" type="button" data-phone="${p.key}" title="이 리뷰만 폰 텔레그램으로">📱</button> ` +
+    `<button class="ov-btn small" type="button" data-copy="ov-out-${p.key}">복사</button></span></div>`;
   const foot = p.foot ? `<div class="ov-note">${esc(p.foot)}</div>` : '';
   if (p.hasKo) {
     return `<div class="ov-card" id="ov-card-${p.key}">${head}<div class="ov-pair">` +
@@ -300,6 +306,34 @@ async function run() {
 }
 
 $('ov-gen').addEventListener('click', run);
+
+// ── 폰으로 보내기(텔레그램) — 플랫폼마다 메시지 한 개, 본문은 코드 블록이라 폰에서 복사 버튼 한 번 ──
+function placeTitle() {
+  const first = ($('ov-src').value || '').trim().split('\n')[0] || '';
+  return first.slice(0, 60);
+}
+async function sendToPhone(keys) {
+  const items = PLATFORMS.filter((p) => keys.includes(p.key))
+    .map((p) => ({ p, text: ($(`ov-out-${p.key}`)?.value || '').trim() }))
+    .filter((x) => x.text && !/^⏳|^\(생성 실패/.test(x.text));
+  if (!items.length) { setStatus('보낼 리뷰가 없어요. 먼저 생성하세요.', 'err'); return; }
+  setStatus(`폰으로 보내는 중... (${items.length}개)`);
+  try {
+    const title = placeTitle();
+    if (items.length > 1 && title) await sendPlain(`📍 ${title}`);
+    for (const { p, text } of items) {
+      await sendCopyable({ heading: `${p.icon} ${p.label}${p.foot ? ' — ' + p.foot : ''}`, text });
+    }
+    setStatus(`폰 텔레그램으로 ${items.length}개 보냈어요`, 'ok');
+  } catch (e) {
+    setStatus(`보내기 실패: ${e.message}`, 'err');
+  }
+}
+$('ov-send-phone').addEventListener('click', () => sendToPhone(Object.keys(lastResults)));
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-phone]');
+  if (btn) sendToPhone([btn.dataset.phone]);
+});
 
 // 복사 버튼 (위임)
 document.addEventListener('click', async (e) => {

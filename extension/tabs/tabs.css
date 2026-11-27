@@ -39,15 +39,28 @@ body {
 }
 .input-toggle:hover { background: #e4e4e7; }
 
+/* 입력 칸 ↔ 출력 칸 사이 드래그 바 — 큰 창에서만. 너비는 --input-w(드래그로 바뀜, 기본 360px) */
+.col-resizer { display: none; }
 @media (min-width: 900px) {
   .layout {
-    grid-template-columns: 360px 1fr;
+    grid-template-columns: var(--input-w, 360px) 8px 1fr;
     grid-template-rows: auto 1fr;
-    gap: 12px;
+    column-gap: 4px; row-gap: 12px;
     grid-template-areas:
-      "toggle output"
-      "input  output";
+      "toggle resizer output"
+      "input  resizer output";
   }
+  .col-resizer {
+    display: block; grid-area: resizer; cursor: col-resize;
+    border-radius: 4px; background: transparent; position: relative;
+  }
+  .col-resizer::after {
+    content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 4px; height: 40px; border-radius: 2px; background: #d4d4d8;
+  }
+  .col-resizer:hover, .col-resizer.dragging { background: #e4e4e7; }
+  .col-resizer:hover::after, .col-resizer.dragging::after { background: #71717a; }
+  .layout.input-collapsed .col-resizer { display: none; }
 }
 
 /* 작은 창 접힌 상태 */
@@ -110,9 +123,11 @@ body {
   min-width: 0; min-height: 0;
 }
 .pane-title {
+  display: flex; align-items: center; gap: 6px;
   padding: 6px 10px; font-size: 12px; font-weight: 600; color: #3f3f46;
   background: #f4f4f5; border-bottom: 1px solid #e4e4e7; border-radius: 6px 6px 0 0;
 }
+.pane-title .count { font-weight: 500; color: #52525b; }
 .output-pane .output {
   display: block; flex: 1; min-height: 0; margin: 0;
   border: none; border-radius: 0 0 6px 6px; background: #fff;
@@ -202,6 +217,9 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 .style-box > summary {
   cursor: pointer; font-size: 12px; font-weight: 600; color: #3f3f46;
   padding: 2px 0;
+}
+.badge-inline {
+  font-weight: 400; font-size: 11px; color: #71717a; margin-left: 4px;
 }
 .style-controls {
   display: flex; align-items: center; gap: 8px; margin: 8px 0;
@@ -293,8 +311,18 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   content: '저장된 초안 입력이 없습니다';
   display: block; padding: 20px; color: #a1a1aa; font-size: 12px; text-align: center;
 }
+.draft-panel-tools {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 12px; border-bottom: 1px solid #e4e4e7; background: #fafafa;
+}
+.draft-panel-tools label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #3f3f46; margin-right: auto; cursor: pointer; }
+.draft-panel-tools button { padding: 3px 10px; font-size: 11px; color: #dc2626; border-color: #fecaca; background: #fff; }
+.draft-panel-tools button:hover:not(:disabled) { background: #fef2f2; }
+.draft-panel-tools:has(+ .draft-panel-list:empty) { display: none; }
+.draft-panel-row .sel { width: auto; margin: 0; cursor: pointer; }
+.draft-panel-row.selected { background: #fef2f2; }
 .draft-panel-row {
-  display: grid; grid-template-columns: 1fr auto; gap: 8px;
+  display: grid; grid-template-columns: auto 1fr auto; gap: 8px;
   padding: 10px 12px; border-bottom: 1px solid #f4f4f5;
   align-items: center;
   cursor: pointer;
@@ -361,6 +389,22 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .rp-title:hover { text-decoration: underline; }
+/* 답방 대상 글 제목 — 머리줄 아래 full-width 전용 줄 (안 잘리게) */
+.rp-target-post {
+  display: flex; align-items: baseline; gap: 8px;
+  margin: -2px 0 8px 36px;
+}
+.rp-target-label {
+  flex: 0 0 auto; font-size: 10px; font-weight: 700;
+  color: #16a34a; background: #f0fdf4;
+  border: 1px solid #bbf7d0; border-radius: 4px; padding: 1px 6px;
+}
+.rp-target-title {
+  font-size: 13px; font-weight: 600; color: #18181b;
+  text-decoration: none; line-height: 1.4;
+}
+.rp-target-title:hover { text-decoration: underline; }
+.rp-target-none { font-size: 12px; color: #a1a1aa; }
 .rp-meta {
   display: inline-flex; align-items: center; gap: 8px;
   font-size: 11px; color: #71717a;
@@ -506,3 +550,74 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   resize: vertical;
 }
 
+
+/* ── 초안 작성 입력칸 (단계 카드) — draft.html 전용 클래스 ───────────── */
+.dz-step {
+  border: 1px solid #e4e4e7; border-radius: 10px; padding: 12px 12px 4px;
+  margin-bottom: 12px; background: #fff;
+}
+.dz-step-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 700; color: #18181b; margin-bottom: 10px;
+}
+.dz-step-head em, .dz-field > span em {
+  font-style: normal; font-weight: 400; font-size: 11px; color: #a1a1aa;
+}
+.dz-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: #18181b; color: #fff; font-size: 11px; font-weight: 700; flex: none;
+}
+.dz-field { display: block; margin-bottom: 10px; }
+.dz-field > span { display: block; font-size: 12px; font-weight: 600; color: #3f3f46; margin: 6px 0 4px; }
+.dz-field > span:first-child { margin-top: 0; }
+.dz-field .hint { margin-top: 4px; }
+
+/* 일반글 / 협찬글 — 세그먼트 버튼 */
+.dz-seg { display: flex; background: #f4f4f5; border-radius: 8px; padding: 3px; margin-bottom: 10px; }
+.dz-seg label {
+  flex: 1; text-align: center; font-size: 13px; padding: 6px 0; border-radius: 6px;
+  cursor: pointer; color: #52525b; user-select: none;
+}
+.dz-seg input { position: absolute; opacity: 0; pointer-events: none; }
+.dz-seg label:has(input:checked) { background: #fff; color: #18181b; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.dz-seg label:has(input[value="sponsor"]:checked) { color: #c2410c; }
+
+/* 콘텐츠 유형 — 큰 분류 버튼 + 세부 종류 버튼 */
+.dz-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.dz-pills button {
+  padding: 6px 12px; font-size: 13px; border-radius: 999px;
+  border: 1px solid #d4d4d8; background: #fff; color: #3f3f46;
+}
+.dz-pills button:hover { background: #f4f4f5; }
+.dz-pills button.on { background: #18181b; border-color: #18181b; color: #fff; }
+.dz-pills-sub { padding: 8px; background: #fafafa; border-radius: 8px; margin-top: -2px; }
+.dz-pills-sub button { padding: 4px 10px; font-size: 12px; }
+.dz-pills-sub button.on { background: #fff; color: #18181b; border-color: #18181b; font-weight: 600; }
+
+/* 접는 칸(가게 정보·메뉴·사전·스타일 학습) */
+.dz-fold { border: 1px solid #e4e4e7; border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; background: #fafafa; }
+.dz-fold > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #3f3f46; list-style-position: inside; }
+.dz-fold[open] > summary { margin-bottom: 8px; }
+.dz-fold textarea { background: #fff; }
+.dz-fold-sub { background: #fff; border-style: dashed; margin-top: -4px; }
+.dz-fold-sub > summary { font-weight: 500; color: #71717a; }
+#style-box { margin-top: 12px; }
+
+/* 단계 카드 안의 유형별 박스는 테두리만 살짝 */
+.dz-step .sponsor-box { margin: 4px 0 10px; }
+
+/* 생성 버튼 — 입력칸 아래에 고정 */
+.dz-actions {
+  position: sticky; bottom: -14px; z-index: 2;
+  background: #fff; border-top: 1px solid #e4e4e7;
+  margin: 0 -14px; padding: 10px 14px 12px;
+}
+.dz-actions #generate { flex: 1; padding: 10px 14px; font-size: 14px; font-weight: 600; }
+.dz-actions .status { margin-top: 6px; min-height: 0; }
+.dz-actions .status:empty { display: none; }
+.dz-fold > summary em.dz-sub { font-style: normal; font-weight: 400; font-size: 11px; color: #a1a1aa; }
+.dz-pills[hidden], .dz-step [hidden] { display: none !important; }
+.dz-actions .actions { flex-wrap: nowrap; }
+.dz-actions #draft-save { flex: none; padding: 10px 14px; font-size: 13px; }
+.dz-actions #generate { white-space: nowrap; }

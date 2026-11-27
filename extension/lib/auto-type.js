@@ -376,12 +376,13 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
     // 5) 타이핑 유틸 — textarea / contenteditable 분기
     function caretToEnd() {
       if (!isCE) return;
+      try { target.focus({ preventScroll: true }); } catch (_) {}
       const sel = window.getSelection();
+      if (!sel) return;
       const range = document.createRange();
       range.selectNodeContents(target);
       range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
+      try { sel.removeAllRanges(); sel.addRange(range); } catch (_) {}
     }
     function getLen() {
       return isCE ? (target.innerText || target.textContent || '').length
@@ -406,14 +407,22 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
       // 2차 — Selection/Range 직접 삽입
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) caretToEnd();
-      const range = sel.getRangeAt(0);
+      // caretToEnd 후에도 range가 없을 수 있음(target 미포커스 등) → getRangeAt가
+      //   "0 is not a valid index"로 던지지 않게, 없으면 target 끝에 직접 range를 만든다.
+      let range;
+      if (sel && sel.rangeCount > 0) {
+        range = sel.getRangeAt(0);
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(target);
+        range.collapse(false);
+      }
       range.deleteContents();
       const node = ch === '\n' ? document.createElement('br') : document.createTextNode(ch);
       range.insertNode(node);
       range.setStartAfter(node);
       range.setEndAfter(node);
-      sel.removeAllRanges();
-      sel.addRange(range);
+      if (sel) { try { sel.removeAllRanges(); sel.addRange(range); } catch (_) {} }
       target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch === '\n' ? null : ch }));
     }
     function backspaceChar() {
@@ -482,6 +491,10 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
         backspaceChar();
         insertChar(steps[k]);
       }
+      // ⚠️ 여기서 getLen()으로 "제대로 들어갔나" 재검증하지 말 것. 일부 댓글창은 입력 직후
+      //    innerText 길이가 실제와 다르게 읽혀, 잘 들어간 글자를 안 들어갔다고 오판하고
+      //    재입력 → "스"가 "스스스"로 불어나는 사고가 난다. 씹힘(~~~~!)은 등록 직전
+      //    한글 수 검증에서 막으므로 여기선 재입력하지 않는다.
       return true;
     }
 
@@ -509,9 +522,29 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
 
     // 5) 등록(전송) 버튼 클릭 — submit=true일 때만.
     if (cfg.submit) {
-      await sleep(randBetween(400, 800));
+      // 등록 전 대기 — 타이핑 결과를 사람이 눈으로 확인하고, 오타/이상 입력이면
+      // 상단 "중지"로 전송을 취소할 수 있는 여유(기본 5초). 이 사이 중지하면 등록 안 함.
+      const preSubmitMs = Number.isFinite(cfg.preSubmitMs) ? cfg.preSubmitMs : 5000;
+      for (let waited = 0; waited < preSubmitMs && !isAborted(); waited += 200) await sleep(200);
+      if (isAborted()) { resolve({ ...log, ok: true, aborted: true, typed, submitted: false }); return; }
+      {
+        const off = offTarget();
+        if (off) { resolve({ ...log, ok: false, offPost: true, reason: 'post-deleted', detail: off, typed, submitted: false }); return; }
+      }
       target.dispatchEvent(new Event('change', { bubbles: true }));
       target.dispatchEvent(new Event('blur', { bubbles: true }));
+
+      // 안전장치: 입력된 내용이 초안과 심하게 다르면(조합입력 실패로 한글이 빠지고 부호만
+      // 남는 등) 등록하지 않는다. 초안 한글의 절반 이상은 실제로 들어가야 등록 진행.
+      {
+        const wantHangul = (text.match(/[가-힣]/g) || []).length;
+        const got = isCE ? (target.innerText || target.textContent || '') : (target.value || '');
+        const gotHangul = (got.match(/[가-힣]/g) || []).length;
+        if (wantHangul >= 4 && gotHangul < wantHangul * 0.5) {
+          resolve({ ...log, ok: false, typed, submitted: false, reason: '입력이 깨져 등록 취소 — 다시 시도하세요' });
+          return;
+        }
+      }
 
       // 이미 1)에서 찾아둔 정확한 등록 버튼(commentNo 박힌 셀렉터) 다시 조회
       const btn = document.querySelector(submitSelector);
@@ -547,6 +580,8 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
       // 직전 다이얼로그 기록 제거 — 이번 등록의 결과만 보게.
       try { document.documentElement.removeAttribute('data-hare-dialog'); } catch (_) {}
       const beforeLen = getLen();
+      // 등록 직전 입력창 실제 내용 — 성공 시 이걸 기록으로 남겨(초안이 아니라 진짜 입력된 것).
+      const beforeText = isCE ? (target.innerText || target.textContent || '') : (target.value || '');
       btn.click();
       let limitMsg = null, cleared = false;
       for (let i = 0; i < 24; i++) {
@@ -562,7 +597,7 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
         resolve({ ...log, ok: false, typed, submitted: false, reason: 'rate-limited', limited: true, hardLimit, limitMsg });
         return;
       }
-      if (cleared)  { resolve({ ...log, ok: true, typed, submitted: true }); return; }
+      if (cleared)  { resolve({ ...log, ok: true, typed, submitted: true, content: beforeText }); return; }
       // 입력창이 안 비워졌어도(검증 실패) 실제로는 등록됐을 수 있다.
       // 답글 스레드에 방금 단 내 답글(mine:true + 본문 일치)이 보이면 성공으로 처리 →
       // false-negative 때문에 다음 실행에서 또 다는 것을 막는다.
@@ -587,7 +622,7 @@ export function autoTypeCommentReplyPageScript(commentNo, text, cfg, myBlogId = 
               // 겹쳐 오인되는 것만 mine 신호로 한 번 더 거른다.
               const mineSig = info.mine === 'true' || liAuthorIsMine(r);
               if (mineSig || needle.length >= 10) {
-                resolve({ ...log, ok: true, typed, submitted: true });
+                resolve({ ...log, ok: true, typed, submitted: true, content: beforeText });
                 return;
               }
             }
@@ -758,10 +793,182 @@ export function applyCenterAlignPageScript() {
 }
 
 // ────────────────────────────────────────────────────────────
+// 자동 글쓰기 준비 — 글쓰기 페이지(에디터 프레임)가 뜰 때까지 기다리고 진입 팝업을 정리한다.
+//   · "작성 중인 글이 있습니다" 복원 팝업 → 취소(새 글로 시작. 이전 임시저장 글은 목록에 그대로 남음)
+//   · 도움말 패널 → 닫기
+// allFrames 주입. 에디터 프레임이 아니면 skipped.
+// 반환: { ok, ready, dismissed:[...] } | { skipped:true }
+// ────────────────────────────────────────────────────────────
+export function prepareWriteEditorPageScript() {
+  return new Promise(async (resolve) => {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const visible = (el) => !!el && el.offsetParent !== null;
+    const txt = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+    const isEditor = () => !!document.querySelector('.se-content, .se-documentTitle, .se-component.se-text');
+    // 에디터가 늦게 그려지는 프레임 대비 — 잠깐 기다린다
+    for (let i = 0; i < 40 && !isEditor(); i++) await sleep(150);
+    if (!isEditor()) { resolve({ skipped: true, url: location.href.slice(0, 120) }); return; }
+
+    const dismissed = [];
+    // 팝업은 에디터보다 늦게 뜨기도 한다 — 2.5초 동안 몇 번 훑는다
+    for (let round = 0; round < 10; round++) {
+      // 작성 중 글 복원 팝업
+      for (const pop of document.querySelectorAll('.se-popup, [class*="popup"], [role="dialog"]')) {
+        if (!visible(pop)) continue;
+        const t = txt(pop);
+        if (/작성\s*중인\s*글|이어서\s*작성|임시\s*저장된\s*글/.test(t)) {
+          const cancel = Array.from(pop.querySelectorAll('button')).find(b => visible(b) && /^취소$/.test(txt(b)));
+          if (cancel) { cancel.click(); dismissed.push('작성중 글 팝업 → 취소'); await sleep(400); }
+        }
+      }
+      // 도움말 패널
+      const help = document.querySelector('.se-help-panel-close-button, button[class*="help"][class*="close"]');
+      if (visible(help)) { help.click(); dismissed.push('도움말 닫기'); await sleep(300); }
+      await sleep(250);
+    }
+    const titleReady = !!document.querySelector('.se-documentTitle .se-text-paragraph, .se-title-text .se-text-paragraph');
+    resolve({ ok: true, ready: titleReady, dismissed, url: location.href.slice(0, 120) });
+  });
+}
+
+// 제목 칸 포커스 + 캐럿 끝 배치. 이후 입력은 chrome.debugger 가 담당.
+// 반환: { ok, existing } | { skipped:true } | { ok:false, reason }
+export function focusPostTitlePageScript() {
+  return new Promise(async (resolve) => {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    if (!document.querySelector('.se-content, .se-documentTitle')) { resolve({ skipped: true }); return; }
+    let p = null;
+    for (let i = 0; i < 40 && !p; i++) {
+      p = document.querySelector('.se-documentTitle .se-text-paragraph, .se-title-text .se-text-paragraph');
+      if (!p) await sleep(150);
+    }
+    if (!p) { resolve({ ok: false, reason: 'title-not-found' }); return; }
+    try {
+      p.scrollIntoView({ block: 'center' });
+      p.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      p.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      let root = p;
+      while (root && root !== document.body && root.getAttribute?.('contenteditable') !== 'true') root = root.parentElement;
+      try { (root && root !== document.body ? root : p).focus({ preventScroll: true }); } catch (_) {}
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { resolve({ ok: false, reason: 'exception: ' + e.message }); return; }
+    await sleep(200);
+    // 빈 제목 칸에도 회색 안내문("제목", .se-placeholder)이 들어 있다 — 그건 빼고 센다.
+    const clone = p.cloneNode(true);
+    clone.querySelectorAll('.se-placeholder, [class*="placeholder"]').forEach(el => el.remove());
+    resolve({ ok: true, existing: (clone.textContent || '').replace(/\u200b/g, '').trim().length });
+  });
+}
+
+// 상단 "저장"(임시저장) 클릭 → 저장 확인. 발행 버튼은 건드리지 않는다.
+// 확인 기준: "저장되었습니다" 류 토스트, 또는 옆 임시저장 개수 증가.
+// 반환: { ok, saved, how, before, after } | { skipped:true } | { ok:false, reason }
+export function clickSaveDraftPageScript() {
+  return new Promise(async (resolve) => {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const visible = (el) => !!el && el.offsetParent !== null;
+    const txt = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+    const buttons = () => Array.from(document.querySelectorAll('button')).filter(visible);
+    // "저장" 글자 그대로인 버튼만 (발행·저장 개수 버튼 제외)
+    const saveBtn = buttons().find(b => /^저장$/.test(txt(b)) || /save_btn/.test(String(b.className)) && /저장/.test(txt(b)));
+    if (!saveBtn) {
+      if (!document.querySelector('.se-content, .se-documentTitle')) { resolve({ skipped: true }); return; }
+      resolve({ ok: false, reason: 'save-button-not-found' }); return;
+    }
+    // 저장 개수 버튼: 저장 버튼 바로 옆 숫자
+    const countOf = () => {
+      const near = saveBtn.parentElement?.querySelectorAll('button') || [];
+      for (const b of near) { if (b !== saveBtn && /^\d+$/.test(txt(b))) return Number(txt(b)); }
+      const c = buttons().find(b => /save_count|count_btn/.test(String(b.className)) && /^\d+$/.test(txt(b)));
+      return c ? Number(txt(c)) : null;
+    };
+    const before = countOf();
+    saveBtn.click();
+    for (let i = 0; i < 40; i++) {
+      await sleep(150);
+      const toast = Array.from(document.querySelectorAll('[class*="toast"], [class*="Toast"], .se-toast, [role="alert"], [role="status"]'))
+        .find(el => visible(el) && /저장되었|저장 완료|임시저장/.test(txt(el)));
+      if (toast) { resolve({ ok: true, saved: true, how: 'toast', before, after: countOf() }); return; }
+      const after = countOf();
+      if (before != null && after != null && after > before) { resolve({ ok: true, saved: true, how: 'count', before, after }); return; }
+    }
+    resolve({ ok: true, saved: false, before, after: countOf(), reason: '저장 확인 신호 없음(토스트·개수 변화 없음)' });
+  });
+}
+
+// ────────────────────────────────────────────────────────────
 // 게시글 메인 댓글창에 댓글 작성 — 이웃 답방용.
 // 답글 함수와 구조는 비슷하지만 "특정 commentNo 옆 답글 버튼"이 아니라
 // 페이지 최상단의 cbox 작성 폼(u_cbox_inbox)을 잡는다.
 // ────────────────────────────────────────────────────────────
+// 삭제된 글에 대한 진짜 방어선 — 확장 쪽에서 탭의 최종 URL을 확인한다.
+//
+// 대상 글이 삭제되면 네이버는 그 URL에서
+//   alert('게시물이 삭제되었거나…'); location.replace('/PostList.naver?blogId=…')
+// 를 실행해 글 목록(=최신글 본문 + 댓글 영역)으로 갈아탄다. 그 상태로 폼을 찾아 등록하면
+// 엉뚱한 글에 댓글이 달린다. 확장 쪽에서 보는 탭 URL은 same-origin 제약이 없어
+// 페이지 스크립트보다 신뢰할 수 있으므로, 타이핑을 시작하기 전에 여기서 끊는다.
+//
+// 반환: { ok: true } | { ok: false, reason, url, want, got }
+export function evaluateUrlOnPost(url, expectLogNo) {
+  const want = String(expectLogNo || '');
+  if (!url) return { ok: true };
+  const got = (url.match(/[?&]logNo=(\d+)/i)
+    || url.match(/blog\.naver\.com\/[^/?#]+\/(\d{6,})/i) || [])[1] || '';
+  // 글 목록·홈으로 갈아탔다 = 대상 글이 사라졌다.
+  // (PostList.naver?…&logNo=… 처럼 정상 글이 목록 URL로 열리는 형태가 있어, logNo가
+  //  기대값과 같으면 정상으로 본다.)
+  if (/\/(PostList|PostThumbnailList|BlogHome|prologue)\.naver/i.test(url)) {
+    if (got && (!want || got === want)) return { ok: true };
+    return { ok: false, reason: 'post-deleted', url, want, got };
+  }
+  // 탭 URL에서 logNo를 못 읽는 건 흔하다(퍼머링크가 프레임 안에 있는 형태 등) → 통과.
+  if (!got || !want) return { ok: true };
+  if (got !== want) return { ok: false, reason: 'logno-mismatch', url, want, got };
+  return { ok: true };
+}
+
+export async function assertTabOnPost(tabId, expectLogNo) {
+  let url = '';
+  try { url = (await chrome.tabs.get(tabId))?.url || ''; } catch (_) { return { ok: true }; }
+  return evaluateUrlOnPost(url, expectLogNo);
+}
+
+// ────────────────────────────────────────────────────────────
+// 타이핑 도중 탭이 대상 글을 떠나는 것을 감시한다.
+//
+// 삭제된 글은 네이티브 alert('게시물이 삭제되었거나…')를 띄우는데, alert가 떠 있는 동안
+// 렌더러가 멈춰 리다이렉트가 미뤄진다. 그래서 타이핑 직전 URL 검사는 통과해 버리고,
+// 하레가 "확인"을 누른 뒤에야 /PostList.naver(=그 사람의 최신글)로 갈아탄다.
+// 그 상태로 타이핑·재시도가 이어지면 엉뚱한 새 글에 댓글이 달린다(2026-09-26 사고).
+// → 탭이 대상 글을 벗어나는 순간을 기록해 두고, 각 시도 전·후에 끊는다.
+// ────────────────────────────────────────────────────────────
+export function watchTabOffPost(tabId, expectLogNo, onLeave) {
+  let left = null;
+  const check = (url) => {
+    if (left || !url) return;
+    const v = evaluateUrlOnPost(url, expectLogNo);
+    if (!v.ok) {
+      left = v;
+      // 타이핑이 돌고 있으면 즉시 멈춘다 — 새 글에 글자가 들어가기 전에.
+      try { onLeave?.(v); } catch (_) {}
+    }
+  };
+  const onUpd = (id, info, tab) => { if (id === tabId) check(info.url || tab?.url || ''); };
+  try { chrome.tabs.onUpdated.addListener(onUpd); } catch (_) {}
+  return {
+    expectLogNo,
+    left: () => left,
+    stop: () => { try { chrome.tabs.onUpdated.removeListener(onUpd); } catch (_) {} },
+  };
+}
+
 export function autoTypeMainCommentPageScript(text, cfg) {
   return new Promise(async (resolve) => {
     const log = { origin: location.origin, url: location.href.slice(0, 120) };
@@ -818,6 +1025,24 @@ export function autoTypeMainCommentPageScript(text, cfg) {
     if (!await openComments()) {
       resolve({ ...log, ok: false, reason: 'comments-area-not-opened' });
       return;
+    }
+    // 대상 글 확인 — 댓글창이 열린 "바로 이 프레임"의 주소로 본다.
+    // 데스크탑 블로그는 탭 주소(blog.naver.com/아이디/글번호)는 그대로 두고 안쪽 mainFrame만
+    // PostView → (삭제 alert 확인) → PostList(=최신글)로 갈아탄다. 탭 주소만 보는 확장 쪽
+    // 검사(assertTabOnPost·watchTabOffPost)는 이걸 못 봐서 최신글에 이전 글 답방이 달렸다
+    // (2026-10-17). 댓글창이 있는 프레임에서만 보므로 allFrames 프레임별 오탐(09-13)과 무관.
+    const offTarget = () => {
+      const want = String(cfg.expectLogNo || '');
+      if (!want) return null;
+      const href = location.href;
+      const got = (href.match(/[?&]logNo=(\d+)/i) || href.match(/blog\.naver\.com\/[^/?#]+\/(\d{6,})/i) || [])[1] || '';
+      if (/\/(PostList|PostThumbnailList|BlogHome|prologue)\.naver/i.test(href) && got !== want) return 'list-page';
+      if (got && got !== want) return 'logno-mismatch';
+      return null;
+    };
+    {
+      const off = offTarget();
+      if (off) { resolve({ ...log, ok: false, offPost: true, reason: 'post-deleted', detail: off }); return; }
     }
     await sleep(randBetween(200, 450));
 
@@ -916,12 +1141,13 @@ export function autoTypeMainCommentPageScript(text, cfg) {
     // 5) 타이핑 유틸 — 답글 함수와 동일
     function caretToEnd() {
       if (!isCE) return;
+      try { target.focus({ preventScroll: true }); } catch (_) {}
       const sel = window.getSelection();
+      if (!sel) return;
       const range = document.createRange();
       range.selectNodeContents(target);
       range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
+      try { sel.removeAllRanges(); sel.addRange(range); } catch (_) {}
     }
     function getLen() {
       return isCE ? (target.innerText || target.textContent || '').length
@@ -944,14 +1170,22 @@ export function autoTypeMainCommentPageScript(text, cfg) {
       } catch (_) {}
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) caretToEnd();
-      const range = sel.getRangeAt(0);
+      // caretToEnd 후에도 range가 없을 수 있음(target 미포커스 등) → getRangeAt가
+      //   "0 is not a valid index"로 던지지 않게, 없으면 target 끝에 직접 range를 만든다.
+      let range;
+      if (sel && sel.rangeCount > 0) {
+        range = sel.getRangeAt(0);
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(target);
+        range.collapse(false);
+      }
       range.deleteContents();
       const node = ch === '\n' ? document.createElement('br') : document.createTextNode(ch);
       range.insertNode(node);
       range.setStartAfter(node);
       range.setEndAfter(node);
-      sel.removeAllRanges();
-      sel.addRange(range);
+      if (sel) { try { sel.removeAllRanges(); sel.addRange(range); } catch (_) {} }
       target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch === '\n' ? null : ch }));
     }
     function backspaceChar() {
@@ -1018,6 +1252,10 @@ export function autoTypeMainCommentPageScript(text, cfg) {
         backspaceChar();
         insertChar(steps[k]);
       }
+      // ⚠️ 여기서 getLen()으로 "제대로 들어갔나" 재검증하지 말 것. 일부 댓글창은 입력 직후
+      //    innerText 길이가 실제와 다르게 읽혀, 잘 들어간 글자를 안 들어갔다고 오판하고
+      //    재입력 → "스"가 "스스스"로 불어나는 사고가 난다. 씹힘(~~~~!)은 등록 직전
+      //    한글 수 검증에서 막으므로 여기선 재입력하지 않는다.
       return true;
     }
 
@@ -1045,9 +1283,26 @@ export function autoTypeMainCommentPageScript(text, cfg) {
 
     // 6) 등록 — cfg.submit=true일 때만
     if (cfg.submit) {
-      await sleep(randBetween(400, 800));
+      // 등록 전 대기 — 타이핑 결과를 사람이 눈으로 확인하고, 오타/이상 입력이면
+      // 상단 "중지"로 전송을 취소할 수 있는 여유(기본 5초). 이 사이 중지하면 등록 안 함.
+      const preSubmitMs = Number.isFinite(cfg.preSubmitMs) ? cfg.preSubmitMs : 5000;
+      for (let waited = 0; waited < preSubmitMs && !isAborted(); waited += 200) await sleep(200);
+      if (isAborted()) { resolve({ ...log, ok: true, aborted: true, typed, submitted: false }); return; }
       target.dispatchEvent(new Event('change', { bubbles: true }));
       target.dispatchEvent(new Event('blur', { bubbles: true }));
+
+      // 안전장치: 입력된 내용이 초안과 심하게 다르면(조합입력 실패로 한글이 빠지고 부호만
+      // 남는 등) 등록하지 않는다. 초안 한글의 절반 이상은 실제로 들어가야 등록 진행.
+      {
+        const wantHangul = (text.match(/[가-힣]/g) || []).length;
+        const got = isCE ? (target.innerText || target.textContent || '') : (target.value || '');
+        const gotHangul = (got.match(/[가-힣]/g) || []).length;
+        if (wantHangul >= 4 && gotHangul < wantHangul * 0.5) {
+          resolve({ ...log, ok: false, typed, submitted: false, reason: '입력이 깨져 등록 취소 — 다시 시도하세요' });
+          return;
+        }
+      }
+
       const btn = findSubmit();
       if (!btn || !btn.offsetParent) {
         resolve({ ...log, ok: true, typed, submitted: false, reason: 'submit-button-disappeared' });
@@ -1080,6 +1335,8 @@ export function autoTypeMainCommentPageScript(text, cfg) {
       // 직전 다이얼로그 기록 제거 — 이번 등록의 결과만 보게.
       try { document.documentElement.removeAttribute('data-hare-dialog'); } catch (_) {}
       const beforeLen = getLen();
+      // 등록 직전 입력창 실제 내용 — 성공 시 이걸 기록으로 남겨(초안이 아니라 진짜 입력된 것).
+      const beforeText = isCE ? (target.innerText || target.textContent || '') : (target.value || '');
       btn.click();
       let limitMsg = null, cleared = false;
       for (let i = 0; i < 24; i++) {
@@ -1095,7 +1352,7 @@ export function autoTypeMainCommentPageScript(text, cfg) {
         resolve({ ...log, ok: false, typed, submitted: false, reason: 'rate-limited', limited: true, hardLimit, limitMsg });
         return;
       }
-      if (cleared)  { resolve({ ...log, ok: true, typed, submitted: true }); return; }
+      if (cleared)  { resolve({ ...log, ok: true, typed, submitted: true, content: beforeText }); return; }
       resolve({ ...log, ok: false, typed, submitted: false, reason: 'submit-unverified' });
       return;
     }
@@ -1105,6 +1362,292 @@ export function autoTypeMainCommentPageScript(text, cfg) {
       // new Promise(async …) 안티패턴 방어 — async 실행자가 던지면 reject가 삼켜져
       // resolve가 영영 안 불리고 executeScript가 안 끝난다. 어떤 예외든 실패로 마무리한다.
       try { resolve({ ...log, ok: false, reason: 'exception: ' + ((e && e.message) || String(e)) }); } catch (_) {}
+    }
+  });
+}
+
+// ────────────────────────────────────────────────────────────
+// 구분선 삽입 — 블로그에 작성 중 빈 줄(문단 사이) 자리마다. 사진 넣을 자리 표시용(하레가 나중에 지움).
+// 툴바 "구분선" 버튼 클릭(정렬처럼 버튼 onClick이 SE ONE 커맨드라 합성 click이 먹힘) →
+// 새 구분선 아래 텍스트 컴포넌트 끝에 캐럿을 꽂아 이어 타이핑하게 한다.
+// 반환: { ok } | { ok:false, reason } | { skipped:true }
+// ────────────────────────────────────────────────────────────
+export function insertDividerPageScript() {
+  return new Promise(async (resolve) => {
+    if (!document.querySelector('.se-content, .se-toolbar')) { resolve({ skipped: true }); return; }
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const visible = (el) => el && el.offsetParent !== null;
+    const label = (el) => [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-name'),
+      el.getAttribute('data-log'), typeof el.className === 'string' ? el.className : '', el.textContent].join(' ');
+    const comps = () => Array.from(document.querySelectorAll('.se-content .se-component'));
+    try {
+      let btn = null;
+      for (const s of ['button.se-insert-menu-button-horizontalLine', 'button[data-name="horizontal-line"]',
+        'button[data-name="horizontalLine"]', '.se-toolbar-item-horizontal-line button', 'button[data-log*="hline"]']) {
+        const el = document.querySelector(s);
+        if (visible(el)) { btn = el; break; }
+      }
+      // 툴바 "구분선" 버튼 옆 ▾ 화살표는 스타일 목록을 연다 → 글자가 딱 "구분선"인 버튼 우선
+      if (!btn) for (const el of document.querySelectorAll('button')) {
+        if (visible(el) && !el.closest('.se-content') && (el.textContent || '').trim() === '구분선') { btn = el; break; }
+      }
+      if (!btn) for (const el of document.querySelectorAll('button')) {
+        if (visible(el) && !el.closest('.se-content') && /구분선|horizontal.?line|hline/i.test(label(el))) { btn = el; break; }
+      }
+      if (!btn) { resolve({ ok: false, reason: 'divider-button-not-found' }); return; }
+      const before = comps().length;
+      btn.click();
+      for (let i = 0; i < 25 && comps().length <= before; i++) await sleep(100);
+      if (comps().length <= before) { resolve({ ok: false, reason: 'divider-not-inserted' }); return; }
+      await sleep(150);
+      // 끝에서 타이핑 중이므로 새 구분선 = 문서의 마지막 구분선
+      const hrs = document.querySelectorAll('.se-content .se-component.se-horizontalLine, .se-content .se-component[class*="horizontal"]');
+      const hr = hrs[hrs.length - 1];
+      const sel = window.getSelection();
+      const anchor = sel && sel.anchorNode;
+      const inTextAfter = anchor && hr && anchor.parentElement?.closest?.('.se-text-paragraph')
+        && (hr.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (inTextAfter) { resolve({ ok: true }); return; }
+      // 캐럿이 안 옮겨졌으면 구분선 다음 텍스트 컴포넌트로 직접
+      let next = hr ? hr.nextElementSibling : null;
+      while (next && !next.matches('.se-component.se-text')) next = next.nextElementSibling;
+      if (!next) { resolve({ ok: false, reason: 'no-text-after-divider' }); return; }
+      const ps = next.querySelectorAll('.se-text-paragraph');
+      const p = ps[ps.length - 1];
+      if (!p) { resolve({ ok: false, reason: 'no-paragraph-after-divider' }); return; }
+      p.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      p.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const root = p.closest('[contenteditable="true"]');
+      try { root && root.focus({ preventScroll: true }); } catch (_) {}
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      await sleep(80);
+      resolve({ ok: true, moved: true });
+    } catch (e) {
+      resolve({ ok: false, reason: 'exception: ' + ((e && e.message) || String(e)) });
+    }
+  });
+}
+
+// ────────────────────────────────────────────────────────────
+// 서식 입히기 — 글을 다 친 뒤 대상마다 ① 위치 찾기(locate) → ② 진짜 마우스 드래그로 선택(debugger) → ③ 툴바(apply).
+// 페이지 스크립트로 DOM selection을 잡으면 SE ONE이 선택으로 인식 안 한다(남아 있던 전체 선택에 서식이 들어감).
+// 입력과 마찬가지로 선택도 debugger 진짜 마우스 이벤트여야 한다.
+// ────────────────────────────────────────────────────────────
+
+// ① item: { text, kind, line? } — line(그 줄 전체 글자)과 같은 문단에서 text를 찾는다. cursor: 이 문단 번호부터.
+// 반환: { ok, start:{x,y}, end:{x,y}, cursor, alreadyBold } — 좌표는 최상위 창 기준(debugger 마우스 좌표계).
+export function locateFormatTargetPageScript(item, cursor) {
+  return new Promise(async (resolve) => {
+    if (!document.querySelector('.se-content .se-text-paragraph')) { resolve({ skipped: true }); return; }
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const norm = (s) => String(s || '').replace(/​/g, '').replace(/\s+/g, ' ').trim();
+    try {
+      const paras = Array.from(document.querySelectorAll('.se-content .se-component.se-text .se-text-paragraph'))
+        .filter(p => !p.closest('.se-documentTitle, .se-section-documentTitle'));
+      const want = norm(item.text), wantLine = item.line ? norm(item.line) : null;
+      let hit = null;
+      for (let i = cursor || 0; i < paras.length && !hit; i++) {
+        const t = norm(paras[i].textContent);
+        const ok = wantLine != null ? t === wantLine && t.includes(want)
+          : (item.kind === 'heading' ? t === want : t.includes(want));
+        if (ok) hit = { p: paras[i], i };
+      }
+      if (!hit) { resolve({ ok: false, reason: 'not-found', cursor }); return; }
+      // 문단 안 text node를 이어 붙여 위치 → 첫 글자·끝 글자 노드/오프셋
+      const walker = document.createTreeWalker(hit.p, NodeFilter.SHOW_TEXT);
+      const nodes = []; let full = '';
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) { nodes.push({ n, start: full.length }); full += n.nodeValue; }
+      const needle = String(item.text).trim();
+      const idx = full.indexOf(needle);
+      if (idx < 0) { resolve({ ok: false, reason: 'text-mismatch', cursor: hit.i }); return; }
+      const at = (pos) => { for (let i = nodes.length - 1; i >= 0; i--) if (pos >= nodes[i].start) return { n: nodes[i].n, o: pos - nodes[i].start }; return null; };
+      hit.p.scrollIntoView({ block: 'center', behavior: 'auto' });
+      const charRect = (pos) => { const a = at(pos); const r = document.createRange(); r.setStart(a.n, a.o); r.setEnd(a.n, Math.min(a.o + 1, a.n.nodeValue.length)); return r.getBoundingClientRect(); };
+      // 스크롤·앞 소제목 확대로 레이아웃이 움직이는 중이면 좌표가 틀어진다 → 두 번 연속 같을 때까지 잰다
+      let r1 = null, r2 = null;
+      for (let k = 0; k < 10; k++) {
+        await sleep(150);
+        const a1 = charRect(idx), a2 = charRect(idx + needle.length - 1);
+        const same = r1 && Math.abs(a1.top - r1.top) < 1 && Math.abs(a1.left - r1.left) < 1;
+        r1 = a1; r2 = a2;
+        if (same) break;
+      }
+      // iframe 안이면 바깥 창까지 오프셋을 더한다
+      let ox = 0, oy = 0, w = window;
+      try {
+        while (w !== w.top && w.frameElement) {
+          const fr = w.frameElement.getBoundingClientRect();
+          ox += fr.left + (w.frameElement.clientLeft || 0); oy += fr.top + (w.frameElement.clientTop || 0);
+          w = w.parent;
+        }
+      } catch (_) {}
+      // 클릭할 지점(끝 글자)에 실제로 그 문단이 있는지 — 드롭다운·팝업이 덮고 있으면 클릭이 막힌다
+      const top = document.elementFromPoint(r2.right - 2, r2.top + r2.height / 2);
+      const covered = !top || !hit.p.contains(top);
+      const coverInfo = covered && top ? [top.tagName.toLowerCase(), (typeof top.className === 'string' ? top.className : '').slice(0, 60), (top.textContent || '').trim().slice(0, 20)].join(' | ') : '';
+      const el = at(idx).n.parentElement;
+      const alreadyBold = !!el && parseInt(getComputedStyle(el).fontWeight, 10) >= 600;
+      resolve({
+        ok: true, cursor: item.kind === 'heading' ? hit.i + 1 : hit.i, alreadyBold, covered, coverInfo,
+        start: { x: Math.round(ox + r1.left + 1), y: Math.round(oy + r1.top + r1.height / 2) },
+        end: { x: Math.round(ox + r2.right - 1), y: Math.round(oy + r2.top + r2.height / 2) },
+      });
+    } catch (e) {
+      resolve({ ok: false, reason: 'exception: ' + ((e && e.message) || String(e)), cursor });
+    }
+  });
+}
+
+// ③ 이미 (진짜 마우스로) 선택된 글자에 툴바 서식. kind: 'bold' | 'heading'.
+// opts: { size: 34, font: '우리딸손글씨', color: '#2f6fde' | '' }. 색은 팔레트에서 가장 가까운 것.
+// 반환: { ok, errors:[...], debug? }
+// expect: 선택돼 있어야 할 글자. 실제 선택이 다르면 서식 없이 { selectFailed, selected } 반환(엉뚱한 곳에 서식 방지).
+export function applyToolbarFormatPageScript(kind, opts, expect) {
+  return new Promise(async (resolve) => {
+    if (!document.querySelector('.se-toolbar, .se-content')) { resolve({ skipped: true }); return; }
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const visible = (el) => el && el.offsetParent !== null;
+    const label = (el) => [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-name'),
+      el.getAttribute('data-log'), typeof el.className === 'string' ? el.className : ''].join(' ');
+    const brief = (el) => [el.tagName.toLowerCase(), (typeof el.className === 'string' ? el.className : '').slice(0, 60),
+      el.getAttribute('data-name') || '', el.getAttribute('aria-label') || el.getAttribute('title') || '',
+      (el.textContent || '').trim().slice(0, 15)].join(' | ');
+    const out = { ok: true, errors: [], debug: {} };
+    if (expect) {
+      // SE ONE은 드래그 선택을 자체 하이라이트로 그리고 브라우저 선택은 비워 두기도 한다 →
+      // 비어 있으면 에디터 자체 선택으로 보고 진행(맞게 됐는지는 적용 후 확인). 다른 글자가 잡혀 있을 때만 막는다.
+      const nz = (t) => String(t || '').replace(/[\u200b\s]/g, '');
+      const selected = String(window.getSelection() || '');
+      if (nz(selected) && (!nz(selected).includes(nz(expect)) || nz(selected).length > nz(expect).length + 4)) {
+        resolve({ ok: false, selectFailed: true, selected: selected.slice(0, 60), errors: [] });
+        return;
+      }
+    }
+    const FONTS = ['기본서체', '나눔고딕', '나눔명조', '나눔바른고딕', '나눔스퀘어', '마루부리', '다시시작해', '바른히피', '우리딸손글씨'];
+    function toolbarBtn(sels, re) {
+      for (const s of sels) { const el = document.querySelector(s); if (visible(el)) return el; }
+      for (const el of document.querySelectorAll('button')) {
+        if (visible(el) && !el.closest('.se-content') && re.test(label(el))) return el;
+      }
+      return null;
+    }
+    // 툴바 글씨체 버튼 = 현재 글꼴 이름이 적힌 드롭다운, 크기 버튼 = 숫자만 적힌 드롭다운
+    const toolbarByText = (re) => {
+      for (const el of document.querySelectorAll('button')) {
+        if (visible(el) && !el.closest('.se-content') && re.test((el.textContent || '').trim())) return el;
+      }
+      return null;
+    };
+    function hexToRgb(h) { const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); if (!m) return null; const v = parseInt(m[1], 16); return [v >> 16 & 255, v >> 8 & 255, v & 255]; }
+    function cssToRgb(c) { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c || ''); return m ? [+m[1], +m[2], +m[3]] : hexToRgb(c); }
+    // 목록 항목 글자는 화면용+숨김용이 겹쳐 "3434", "우리딸손글씨우리딸손글씨선택됨"으로 읽힌다 → 접어서 하나로.
+    const optText = (el) => {
+      let t = (el.textContent || '').replace(/\s+/g, '').replace(/선택됨$/, '');
+      if (t.length % 2 === 0 && t.slice(0, t.length / 2) === t.slice(t.length / 2)) t = t.slice(0, t.length / 2);
+      return t;
+    };
+    // 드롭다운 열기 → 열면서 새로 보이게 된 항목(=그 드롭다운의 목록)만 후보로 고른다.
+    const OPT_SEL = 'button, li, a, [role="option"], [role="button"], [role="menuitem"]';
+    async function pickFromLayer(openBtn, scoreFn, tag) {
+      const before = new Set(Array.from(document.querySelectorAll(OPT_SEL)).filter(visible));
+      openBtn.click();
+      await sleep(350);
+      const fresh = Array.from(document.querySelectorAll(OPT_SEL)).filter(el => visible(el) && !before.has(el) && el !== openBtn);
+      out.debug[tag] = { opener: brief(openBtn), options: fresh.slice(0, 40).map(brief) };
+      let best = null, bestScore = Infinity;
+      for (const el of fresh) {
+        const sc = scoreFn(el);
+        if (sc != null && sc < bestScore) { bestScore = sc; best = el; }
+      }
+      if (!best) { if (fresh.some(visible)) openBtn.click(); await sleep(100); return false; }
+      best.click();
+      await sleep(250);
+      // 목록이 안 닫히면 화면 가운데를 덮어 다음 소제목 클릭이 전부 막힌다 → 남아 있으면 닫는다
+      if (fresh.some(visible)) { openBtn.click(); await sleep(150); }
+      return true;
+    }
+    try {
+      if (kind === 'bold') {
+        const b = toolbarBtn(['button.se-bold-toolbar-button', 'button[data-name="bold"]'], /굵게|bold/i);
+        if (!b) out.errors.push('bold-button-not-found'); else { b.click(); await sleep(120); }
+      } else {
+        if (opts && opts.size) {
+          const sb = toolbarBtn(['button.se-font-size-code-toolbar-button', 'button[data-name="font-size"]'], /글자 ?크기|font.?size/i)
+            || toolbarByText(/^\d{2}$/);
+          const done = sb && await pickFromLayer(sb, (el) => {
+            const t = optText(el);
+            if (!/^\d{2}$/.test(t)) return null;
+            return Math.abs(Number(t) - Number(opts.size)) * 10 + (el.tagName === 'BUTTON' ? 0 : 1);
+          }, 'size');
+          if (!done) out.errors.push(sb ? 'font-size-option-not-found' : 'font-size-button-not-found');
+        }
+        if (opts && opts.font) {
+          const fb = toolbarBtn(['button.se-font-family-toolbar-button', 'button[data-name="font-family"]'], /글꼴|글씨체|font.?family/i)
+            || toolbarByText(new RegExp('^(' + FONTS.join('|') + ')$'));
+          const done = fb && await pickFromLayer(fb, (el) => {
+            if (optText(el) !== opts.font) return null;
+            return (el.tagName === 'BUTTON' ? 0 : 100) + el.querySelectorAll('*').length;   // 버튼·가장 안쪽 우선
+          }, 'font');
+          if (!done) out.errors.push(fb ? 'font-family-option-not-found' : 'font-family-button-not-found');
+        }
+        if (opts && opts.color) {
+          const target = hexToRgb(opts.color);
+          const cb = toolbarBtn(['button.se-font-color-toolbar-button', 'button[data-name="font-color"]'], /글자 ?색|글자색|font.?color/i);
+          const done = cb && target && await pickFromLayer(cb, (el) => {
+            const rgb = cssToRgb(el.getAttribute('data-color') || el.getAttribute('data-value') || getComputedStyle(el).backgroundColor);
+            if (!rgb || (getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)' && !el.getAttribute('data-color'))) return null;
+            return (rgb[0] - target[0]) ** 2 + (rgb[1] - target[1]) ** 2 + (rgb[2] - target[2]) ** 2;
+          }, 'color');
+          if (!done) out.errors.push('font-color-failed');
+        }
+      }
+    } catch (e) {
+      out.ok = false;
+      out.errors.push('exception: ' + ((e && e.message) || String(e)));
+    }
+    if (!out.errors.length) delete out.debug;
+    resolve(out);
+  });
+}
+
+// 소제목 서식이 실제로 들어갔는지 — 그 문단 글자의 계산된 크기·글꼴을 본문 기본값과 비교.
+// 반환: { ok, sizeOk, fontOk, size, family } | { ok:false, reason }
+export function verifyHeadingFormatPageScript(item, cursor, opts) {
+  return new Promise((resolve) => {
+    if (!document.querySelector('.se-content .se-text-paragraph')) { resolve({ skipped: true }); return; }
+    const norm = (s) => String(s || '').replace(/​/g, '').replace(/\s+/g, ' ').trim();
+    try {
+      const paras = Array.from(document.querySelectorAll('.se-content .se-component.se-text .se-text-paragraph'))
+        .filter(p => !p.closest('.se-documentTitle, .se-section-documentTitle'));
+      const wantLine = norm(item.line || item.text);
+      let p = null;
+      for (let i = cursor || 0; i < paras.length && !p; i++) if (norm(paras[i].textContent) === wantLine) p = paras[i];
+      if (!p) { resolve({ ok: false, reason: 'not-found' }); return; }
+      // 글자가 든 가장 안쪽 요소
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+      let el = null;
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) if (norm(n.nodeValue)) { el = n.parentElement; break; }
+      if (!el) { resolve({ ok: false, reason: 'no-text' }); return; }
+      const cs = getComputedStyle(el);
+      const size = parseFloat(cs.fontSize);
+      const family = cs.fontFamily;
+      // 본문 기본 글꼴: 소제목이 아닌 긴 문단 하나
+      const bodyP = paras.find(q => q !== p && norm(q.textContent).length > 25);
+      let baseFamily = '';
+      if (bodyP) {
+        const w2 = document.createTreeWalker(bodyP, NodeFilter.SHOW_TEXT);
+        for (let n = w2.nextNode(); n; n = w2.nextNode()) if (norm(n.nodeValue)) { baseFamily = getComputedStyle(n.parentElement).fontFamily; break; }
+      }
+      const sizeOk = !opts.size || Math.abs(size - Number(opts.size)) <= 2;
+      const fontOk = !opts.font || (family && family !== baseFamily);
+      resolve({ ok: sizeOk && fontOk, sizeOk, fontOk, size, family: String(family).slice(0, 60) });
+    } catch (e) {
+      resolve({ ok: false, reason: 'exception: ' + ((e && e.message) || String(e)) });
     }
   });
 }

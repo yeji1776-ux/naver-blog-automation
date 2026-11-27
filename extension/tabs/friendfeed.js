@@ -14,9 +14,12 @@
 import {
   SPEED_PRESETS,
   autoTypeMainCommentPageScript,
+  assertTabOnPost,
   autoTypeAbortPageScript,
+  watchTabOffPost,
   installDialogHookPageScript,
 } from '../lib/auto-type.js';
+import { verifyPostTitle } from '../lib/naver-search.js';
 import {
   getSettings,
   listFriends,
@@ -27,7 +30,7 @@ import {
 import { fetchRecentPosts, fetchPostBody } from '../lib/naver-scrape.js';
 import { confirmDialog } from '../lib/ui-dialog.js';
 import { generate } from '../lib/gemini.js';
-import { buildVisitComment, buildVisitCommentGeneric } from '../lib/prompts.js';
+import { buildVisitComment, pickGenericVisitComment } from '../lib/prompts.js';
 
 const RECENT_N = 10;   // 지인당 후보로 들고 있을 최근 글 개수
 
@@ -426,17 +429,19 @@ async function generateForRow(blogId, type = 'custom') {
   if (!r || r.generating) return;
   const post = activePost(r);
   if (!post) return;
-  if (!apiKey) { setStatus('Gemini API 키 미설정', 'err'); return; }
+  // 일반 인사는 고정 문구라 AI가 필요 없다 — 키가 없어도 생성된다.
+  if (!apiKey && type !== 'generic') { setStatus('Gemini API 키 미설정', 'err'); return; }
   r.generating = true;
   const card = els.list.querySelector(`.rp-post[data-blogid="${CSS.escape(blogId)}"]`);
   const btn = card?.querySelector(`.rp-c-gen[data-gtype="${type}"]`);
   if (btn) { btn.disabled = true; btn.textContent = '생성 중...'; }
   try {
     let p, temperature;
+    let out = '';
     if (type === 'generic') {
-      // 일반 인사: 본문을 읽지 않는다(제목만 참고). styleHint(1인칭 후기 톤)도 넣지 않는다.
-      p = buildVisitCommentGeneric({ postTitle: post.title || '' });
-      temperature = 0.95;   // 복붙 유사도(스팸) 회피용으로 높게.
+      // 일반 인사는 고정 문구 — AI를 부르지 않는다(즉시, 비용 0).
+      // 같은 톤의 변형을 돌려 써 완전 동일 문자열이 연속되지 않게 한다(cbox 도배 감지 회피).
+      out = pickGenericVisitComment();
     } else {
       let body = post.description || '';
       if (body.length < 100) {
@@ -448,7 +453,9 @@ async function generateForRow(blogId, type = 'custom') {
       p = built;
       temperature = 0.85;
     }
-    const out = (await generate({ apiKey, model: 'gemini-2.5-flash-lite', system: p.system, user: p.user, temperature })).trim();
+    if (!out) {
+      out = (await generate({ apiKey, model: 'gemini-2.5-flash-lite', system: p.system, user: p.user, temperature })).trim();
+    }
     r.draft = out;
     r.edited = '';
     r.draftType = type;
@@ -495,15 +502,57 @@ async function autoCommentOne(blogId, opts = {}) {
   if (!post) return { ok: false, reason: 'no-post' };
   const text = (r.edited || r.draft || '').trim();
   if (!text) return { ok: false, reason: 'no-draft' };
-  const curLogNo = post.logNo;
-
   const link = String(post.link || '').trim();
+  // logNo가 비면 삭제 검사가 생략된다 → 링크에서 뽑아 보강.
+  const curLogNo = post.logNo || (link.match(/[?&]logNo=(\d+)/i) || link.match(/blog\.naver\.com\/[^/?#]+\/(\d{6,})/i) || [])[1] || '';
   const tab = await openPostTab(link);
   if (!tab?.id) return { ok: false, reason: 'tab-open-fail' };
   runningTabId = tab.id;
   const speedPreset = SPEED_PRESETS[els.speed.value] || SPEED_PRESETS.normal;
-  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant' };
+  const cfg = { ...speedPreset, submit: true, scrollMode: 'instant', expectLogNo: curLogNo || '' };
+  // ⭐ 타이핑 시작 전 2중 확인 — 엉뚱한 글에 댓글이 달리는 사고 방지.
+  //   (1) 탭 URL: 대상 글이 삭제되면 네이버가 alert 후 /PostList.naver(=최신글 본문 + 댓글창)로 갈아탄다.
+  //   (2) 글 제목: 삭제된 글의 og:title은 글 제목이 아니라 "블로그이름 : 네이버 블로그"로 온다.
+  //       제목까지 대조하면 URL만으로 못 잡는 경우도 걸러진다.
+  //   둘 다 확장 쪽에서 판정한다 — 페이지 스크립트 안에서 하면 allFrames 주입 탓에
+  //   프레임마다 결과가 달라 정상 글을 막는 사고가 난다(2026-09-13 경험).
+  const onPost = await assertTabOnPost(tab.id, curLogNo || null);
+  if (!onPost.ok) {
+    console.warn('[friendfeed] 대상 글 아님(URL) — 등록 중단', onPost);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    return { ok: false, skipped: true, reason: 'post-deleted', detail: onPost };
+  }
+  const titleCheck = await verifyPostTitle({
+    blogId: link.match(/blog\.naver\.com\/([^/?#]+)\//)?.[1] || r.blogId,
+    logNo: curLogNo || null,
+    expectTitle: post.title || '',
+  });
+  if (!titleCheck.ok) {
+    console.warn('[friendfeed] 대상 글 아님(제목) — 등록 중단', titleCheck);
+    try { await chrome.tabs.remove(tab.id); } catch (_) {}
+    runningTabId = null;
+    return {
+      ok: false, skipped: true,
+      reason: titleCheck.reason === 'title-mismatch' ? 'title-mismatch' : 'post-deleted',
+      detail: titleCheck,
+    };
+  }
+
+  // 삭제된 글은 alert('게시물이 삭제되었거나…')가 떠 있는 동안 리다이렉트가 미뤄진다.
+  // 하레가 "확인"을 누르면 그때 최신글(/PostList.naver)로 갈아타므로, 탭이 대상 글을
+  // 벗어나는 순간을 감시해 타이핑을 끊는다(엉뚱한 새 글에 댓글 다는 사고 방지).
+  const watch = watchTabOffPost(tab.id, curLogNo || null, () => {
+    chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true }, func: autoTypeAbortPageScript,
+    }).catch(() => {});
+  });
+
   try {
+    if (watch.left()) {
+      console.warn('[auto] 대상 글 이탈 — 등록 중단', watch.left());
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: watch.left() };
+    }
     try {
       await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: true },
@@ -516,6 +565,17 @@ async function autoCommentOne(blogId, opts = {}) {
       func: autoTypeMainCommentPageScript,
       args: [text, cfg],
     });
+    if (watch.left()) {
+      console.warn('[auto] 타이핑 중 대상 글 이탈 — 등록 중단', watch.left());
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: watch.left() };
+    }
+    // 댓글창 프레임이 대상 글이 아니었다(삭제 글 → 최신글로 갈아탐) — 등록 안 하고 다음으로.
+    const offFrame = results.find(x => x.result?.offPost);
+    if (offFrame) {
+      console.warn('[auto] 댓글창 프레임이 대상 글 아님 — 등록 중단', offFrame.result);
+      markDone(r, curLogNo, { type: 'skipped', reason: '대상 글 삭제됨' }); r.lastReason = null; persistSoon();
+      return { ok: false, skipped: true, reason: 'post-deleted', detail: offFrame.result };
+    }
     const ok = results.find(x => x.result?.ok);
     const limited = results.find(x => x.result?.limited);
     if (limited) {
@@ -558,6 +618,7 @@ async function autoCommentOne(blogId, opts = {}) {
     persistSoon();
     return { ok: false, reason: e.message };
   } finally {
+    watch.stop();
     if (opts.closeTab && tab?.id) { try { await chrome.tabs.remove(tab.id); } catch (_) {} }
     runningTabId = null;
   }

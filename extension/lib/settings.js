@@ -11,6 +11,8 @@ const KEYS = {
   friendFeedStore: 'friend_feed_store_v1',
   addNeighborStore: 'add_neighbor_store_v1',
   addNeighborMsg: 'add_neighbor_msg_v1',
+  addNeighborDaily: 'add_neighbor_daily_v1',
+  addNeighborRecvUrl: 'add_neighbor_recv_url_v1',
   friendsStore: 'friends_v1',
   chunkSize: 'batch_chunk_size_v1',
   cooldownMin: 'batch_cooldown_min_v1',
@@ -21,6 +23,7 @@ const KEYS = {
   visitorStore: 'visitor_hist_v1',
   settingsPw: 'settings_pw_hash_v1',
   guestMode: 'guest_mode_v1',
+  visitVoice: 'visit_voice_samples_v1',
 };
 
 // ────────────────────────────────────────────────────────────
@@ -348,6 +351,32 @@ export async function setAddNeighborMessage(msg) {
   await chrome.storage.local.set({ [KEYS.addNeighborMsg]: String(msg || '').slice(0, 200) });
 }
 
+// 서로이웃 자동 신청 일일 카운터 — 네이버 신청 한도 전에 스스로 멈추기 위해 날짜별로 센다.
+// 구조: { date: 'YYYY-MM-DD', count }
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+export async function getAddNeighborDailyCount() {
+  const data = await chrome.storage.local.get(KEYS.addNeighborDaily);
+  const rec = data[KEYS.addNeighborDaily];
+  return (rec && rec.date === todayKey()) ? (rec.count || 0) : 0;
+}
+export async function bumpAddNeighborDailyCount() {
+  const n = (await getAddNeighborDailyCount()) + 1;
+  await chrome.storage.local.set({ [KEYS.addNeighborDaily]: { date: todayKey(), count: n } });
+  return n;
+}
+
+// 받은 서로이웃 신청 관리 페이지 URL — 마지막으로 성공한 탭 URL을 기억해 다음엔 바로 연다.
+export async function getAddNeighborRecvUrl() {
+  const data = await chrome.storage.local.get(KEYS.addNeighborRecvUrl);
+  return data[KEYS.addNeighborRecvUrl] || '';
+}
+export async function setAddNeighborRecvUrl(url) {
+  await chrome.storage.local.set({ [KEYS.addNeighborRecvUrl]: String(url || '') });
+}
+
 export async function getSettings() {
   const data = await chrome.storage.local.get([
     KEYS.apiKey, KEYS.myBlogId, KEYS.recentN,
@@ -450,6 +479,14 @@ export async function saveDraftInput(input) {
 export async function deleteDraftInput(id) {
   const list = await getDraftStore();
   await setDraftStore(list.filter(x => x.id !== id));
+}
+
+// 여러 개 한 번에 삭제 — ids를 안 주면 전부 삭제.
+export async function deleteDraftInputs(ids) {
+  if (!ids) { await setDraftStore([]); return; }
+  const del = new Set(ids);
+  const list = await getDraftStore();
+  await setDraftStore(list.filter(x => !del.has(x.id)));
 }
 
 export async function getDraftInput(id) {
@@ -563,7 +600,7 @@ export async function pushRankSnapshot(keyword, snap) {
   if (!kw) return;
   const store = await getRankStore();
   if (!store[kw]) store[kw] = { keyword: kw, addedAt: Date.now(), history: [] };
-  store[kw].history.push({ at: Date.now(), rank: snap.rank ?? null, logNo: snap.logNo || null, top: snap.top || 0 });
+  store[kw].history.push({ at: Date.now(), rank: snap.rank ?? null, logNo: snap.logNo || null, top: snap.top || 0, src: snap.src || null });
   if (store[kw].history.length > RANK_HISTORY_MAX) {
     store[kw].history = store[kw].history.slice(-RANK_HISTORY_MAX);
   }
@@ -656,4 +693,36 @@ export async function listSubmittedReplies() {
     }
   }
   return out.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+}
+
+// ────────────────────────────────────────────────────────────
+// 내 댓글 말투 샘플 (visit_voice_samples_v1) — 답방·이웃 새글 댓글 생성용.
+// 하레가 남의 글에 실제로 단 댓글이라 방문자 시점이 맞다(블로그 본문 샘플과 달리 경험을 지어내게 만들지 않음).
+// 처음엔 하레가 직접 쓴 예시 6개로 시작하고, 생성된 댓글을 고쳐서 등록하면 고친 최종본이 쌓인다.
+// 구조: [{ title, text, at }] — 최신이 앞. 최대 VISIT_VOICE_MAX개.
+// ────────────────────────────────────────────────────────────
+const VISIT_VOICE_MAX = 30;
+export const DEFAULT_VISIT_VOICE = [
+  { title: '망원동 줄 서는 돈까스집, 40분 웨이팅 후기', text: '40분 웨이팅을 기다려도 맛있는 돈까스>< 저도 먹어보고 싶어용!ㅎㅎㅎ' },
+  { title: '비 오는 날 성수 통창 카페 (만석, 말차라떼 진하고 덜 닮)', text: '비오는 날에도 핫한 성수 >< 말차라떼 저도 마시고 싶은걸용ㅎㅎㅎ' },
+  { title: '퇴근하고 한강 러닝, 처음으로 5km 안 쉬고 뜀', text: '우왕 어떻게 5km를 안쉬고 뛰세요?! 대단해요,,,!' },
+  { title: '무선 청소기 3개월 사용 후기 (배터리 25분, 거치대 아쉬움)', text: '사용 후기 잘 보고 갑니다><' },
+  { title: '냉장고 털어 만든 김치볶음밥, 남편이 두 그릇 먹음', text: 'ㅋㅋㅋㅋㅋ남편분이 엄청 맛있었나봐요!' },
+  { title: '강릉 1박 2일, 5시에 일어났는데 구름 때문에 일출 못 봄', text: 'ㅠㅠ일찍일어나셨는데 구름 때문에 못보셨군용 ㅠㅠ' },
+];
+export async function getVisitVoiceSamples() {
+  const data = await chrome.storage.local.get(KEYS.visitVoice);
+  const v = data[KEYS.visitVoice];
+  return Array.isArray(v) ? v : DEFAULT_VISIT_VOICE.map(x => ({ ...x, at: 0 }));
+}
+export async function setVisitVoiceSamples(list) {
+  await chrome.storage.local.set({ [KEYS.visitVoice]: (list || []).slice(0, VISIT_VOICE_MAX) });
+}
+// 고친 댓글 학습 — 같은 문장은 한 번만, 최신을 앞에.
+export async function addVisitVoiceSample({ title = '', text = '' } = {}) {
+  const t = String(text || '').trim();
+  if (!t) return;
+  const list = (await getVisitVoiceSamples()).filter(x => x.text !== t);
+  list.unshift({ title: String(title || '').slice(0, 80), text: t, at: Date.now() });
+  await setVisitVoiceSamples(list);
 }

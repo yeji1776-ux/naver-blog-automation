@@ -26,7 +26,7 @@
   </style>
 </head>
 <body>
-  <h1>하레 블로그 도우미 설정</h1>
+  <h1>하레 블로그 도우미 설정 <span id="opt-ver" style="font-size:12px;font-weight:400;color:#a1a1aa;"></span></h1>
 
   <label for="apiKey">Gemini API Key</label>
   <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off" />
@@ -57,12 +57,31 @@
     <input id="bridgeEnabled" type="checkbox" style="width:18px; height:18px" /> 서버 연동 사용
   </label>
 
+  <label style="margin-top:18px">텔레그램 (리뷰를 폰으로 보내기)</label>
+  <div class="hint">해외 포스팅 탭에서 만든 리뷰를 폰 텔레그램으로 받아 복사해 올려요. ① 텔레그램 @BotFather → /newbot 으로 봇을 만들고 토큰 붙여넣기 ② 내 봇에게 아무 메시지나 보내기 ③ "채팅 ID 찾기"</div>
+  <input id="tgToken" type="password" placeholder="봇 토큰 (123456:ABC...)" autocomplete="off" />
+  <div style="display:flex; gap:6px; margin-top:6px">
+    <input id="tgChat" type="text" placeholder="채팅 ID" style="flex:1;min-width:0" />
+    <button id="tgFind" type="button">채팅 ID 찾기</button>
+    <button id="tgTest" type="button">테스트 전송</button>
+  </div>
+  <div id="tgStatus" class="hint"></div>
+
   <div class="row">
     <button id="save" class="primary">저장</button>
     <button id="test">Gemini 테스트 호출</button>
   </div>
 
   <div id="status"></div>
+
+  <label style="margin-top:22px">Gemini 사용량 (이 확장에서 나간 호출)</label>
+  <div class="hint">기능별 호출 수·토큰·예상 비용(달러, 2.5 flash 기준 입력 $0.30·출력 $2.50 / 100만 토큰, flash-lite 입력 $0.10·출력 $0.40). thinking 토큰은 출력 단가로 과금돼요. 서버(iMac)가 따로 부르는 건 여기 안 잡혀요 — 구글 청구액과 차이가 크면 그쪽을 의심하세요.</div>
+  <div class="row" style="margin-top:6px">
+    <select id="usageRange"><option value="1">오늘</option><option value="7" selected>최근 7일</option><option value="31">최근 31일</option></select>
+    <button id="usageRefresh" type="button">새로고침</button>
+    <button id="usageClear" type="button">기록 지우기</button>
+  </div>
+  <div id="usageOut" style="font-size:12px;margin-top:6px;"></div>
 
   <label style="margin-top:22px">손님 모드</label>
   <div class="hint">켜면 “초안 작성” 탭에서 <b>자동작성(✍️ 블로그에 작성) 관련 버튼</b>이 숨겨집니다. 남과 함께 노트북을 볼 때 자동 포스팅 기능을 감추는 용도예요. (초안 작성·클립보드 복사는 그대로) 사이드패널이 열려 있어도 바로 반영됩니다.</div>
@@ -96,8 +115,6 @@
     <input id="importFile" type="file" accept="application/json,.json" style="display:none" />
   </div>
   <div id="backupStatus"></div>
-
-  <div id="extVersion" class="hint" style="margin-top:28px; text-align:center;"></div>
 
   <script type="module" src="options.js"></script>
 </body>
