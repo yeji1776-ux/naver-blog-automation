@@ -1007,10 +1007,7 @@ renderRankList();
 // 로드 시: 저장된 노출 스냅샷이 있으면 회귀 표시를 복원.
 getExposureSnaps().then((snaps) => { if (snaps && snaps.length) renderRegression(snaps); });
 
-// ── 카테고리 집중도 대시보드 ───────────────────────────────────
-// 최근 글이 어느 카테고리로 흩어지는지 = C-Rank 주제 집중도. 낮으면 대표주제 점수가 희석된다.
-function setCatStatus(t, cls = '') { const s = $('cat-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
-
+// 블로그 카테고리 분포 막대 — 주제·협찬 밸런스 카드의 "블로그 카테고리별 분포"에서 쓴다.
 // 카테고리별 개수 → 내림차순 막대 HTML.
 function distBars(counts, total, nameOf) {
   const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
@@ -1023,73 +1020,6 @@ function distBars(counts, total, nameOf) {
   }).join('');
 }
 
-async function catRun() {
-  try {
-    $('cat-run').disabled = true;
-    const { myBlogId } = await getSettings();
-    if (!myBlogId) { setCatStatus('설정에서 내 블로그 ID부터 등록하세요.', 'err'); return; }
-    const n = parseInt($('cat-scope').value, 10) || 30;
-    setCatStatus('글 목록·카테고리 가져오는 중...');
-    const [posts, catMap] = await Promise.all([
-      fetchAllPostList(myBlogId, { max: Math.max(n, 50) }),
-      fetchCategoryList(myBlogId),
-    ]);
-    if (!posts.length) { setCatStatus('글을 가져오지 못했어요. 블로그 ID를 확인해주세요.', 'err'); return; }
-    const nameOf = (no) => catMap[no] || (no ? `카테고리 ${no}` : '미분류');
-
-    const recent = posts.slice(0, n);
-    const counts = {};
-    let noSearch = 0;
-    const noSearchTitles = [];
-    for (const p of recent) {
-      counts[p.categoryNo || ''] = (counts[p.categoryNo || ''] || 0) + 1;
-      if (p.searchYn === false) { noSearch++; noSearchTitles.push(p.title); }
-    }
-    const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-    const topShare = recent.length ? Math.round((sorted[0][1] / recent.length) * 100) : 0;
-    const topName = nameOf(sorted[0][0]);
-    const distinct = sorted.length;
-
-    // 집중도 판정: 최상위 카테고리 비중 기준(대략적 신호).
-    let verdict, vcolor;
-    if (topShare >= 60) { verdict = '집중 양호'; vcolor = '#16a34a'; }
-    else if (topShare >= 40) { verdict = '다소 분산'; vcolor = '#ca8a04'; }
-    else { verdict = '주제 분산 큼'; vcolor = '#dc2626'; }
-
-    // 넓게 보기: 가져온 전체(최대 200개) 분포 — 최근 추세를 좀 더 큰 표본으로.
-    const wholeCounts = {};
-    for (const p of posts) wholeCounts[p.categoryNo || ''] = (wholeCounts[p.categoryNo || ''] || 0) + 1;
-    const wholeTotal = posts.length;
-
-    let html = `<div class="az-summary" style="grid-template-columns:1fr 1fr 1fr">` +
-      `<div class="az-stat"><div class="v" style="color:${vcolor}">${topShare}%</div><div class="l">최다 주제 비중</div></div>` +
-      `<div class="az-stat"><div class="v">${distinct}</div><div class="l">최근 ${recent.length}개 중 카테고리 수</div></div>` +
-      `<div class="az-stat"><div class="v" style="color:${noSearch ? '#dc2626' : '#16a34a'}">${noSearch}</div><div class="l">검색 비허용 글</div></div>` +
-      `</div>` +
-      `<div class="az-note" style="margin:8px 0 4px"><b style="color:${vcolor}">${verdict}</b> — 최근 ${recent.length}개 중 <b>${esc(topName)}</b>가 ${topShare}%. 대표주제 비중을 올릴수록 그 주제 검색에 유리해요.</div>` +
-      `<div style="font-weight:600;font-size:13px;margin-top:8px">최근 ${recent.length}개 분포</div>` +
-      distBars(counts, recent.length, nameOf);
-
-    if (noSearch) {
-      html += `<div style="font-weight:700;color:#dc2626;margin:8px 0 2px">⚠ 검색 노출이 꺼진 글 ${noSearch}개</div>` +
-        `<div class="az-note">글 설정에서 ‘검색 허용’이 꺼져 있어요. 이건 순위와 무관하게 검색에 아예 안 잡혀요.</div>` +
-        `<ul class="az-list">${noSearchTitles.map((t) => `<li class="hist-item"><span class="ttl" style="color:#dc2626">${esc(t)}</span></li>`).join('')}</ul>`;
-    }
-    if (wholeTotal > recent.length) {
-      html += `<div style="font-weight:600;font-size:13px;margin-top:10px">가져온 ${wholeTotal}개 전체 분포</div>` + distBars(wholeCounts, wholeTotal, nameOf);
-    }
-
-    $('cat-out').innerHTML = html;
-    $('cat-out').classList.remove('hidden');
-    setCatStatus('분석 완료.', 'ok');
-  } catch (err) {
-    console.error(err);
-    setCatStatus(`실패: ${err.message}`, 'err');
-  } finally {
-    $('cat-run').disabled = false;
-  }
-}
-$('cat-run').addEventListener('click', catRun);
 
 // ── 방문자수 추이 (슈퍼멤버스 등급 유지 선행지표) ─────────────────
 // 네이버 일별 방문자수를 시계열로 쌓아, 트래픽이 꺾이면 미리 경고한다.
@@ -1429,6 +1359,7 @@ const BAL_OVERRIDE_KEY = 'balance_overrides_v1';   // { logNo: { topic?, sponsor
 const BAL_AUTO_KEY = 'balance_sponsor_auto_v1';    // { logNo: '감지된 단어' | '' } — 본문 재조회 방지
 const TOPIC_COLOR = { '맛집': '#ea580c', '뷰티': '#db2777', '스터디': '#2563eb', '기타': '#a1a1aa' };
 let balRows = [];
+let balCatMap = {};   // 블로그 카테고리 번호 → 이름 (예전 '카테고리 집중도' 카드를 합친 부분)
 function setBalStatus(t, cls = '') { const s = $('bal-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
 const normTitle = (t) => String(t || '').replace(/\s+/g, '').toLowerCase();
 
@@ -1477,12 +1408,13 @@ async function balRun() {
       const autoTopic = classifyTopic(p.title, catMap[p.categoryNo] || '');
       const autoSponsor = !!auto[p.logNo] || sponsorTitles.has(normTitle(p.title));
       return {
-        logNo: p.logNo, title: p.title, date: parseAddDate(p.addDate, now),
+        logNo: p.logNo, title: p.title, date: parseAddDate(p.addDate, now), searchYn: p.searchYn, categoryNo: p.categoryNo || '',
         topic: o.topic || autoTopic, topicManual: !!o.topic,
         sponsor: typeof o.sponsor === 'boolean' ? o.sponsor : autoSponsor, sponsorManual: typeof o.sponsor === 'boolean',
         sponsorWhy: auto[p.logNo] || (sponsorTitles.has(normTitle(p.title)) ? '협찬 초안' : ''),
       };
     });
+    balCatMap = catMap;
     renderBalance();
     setBalStatus('점검 완료.', 'ok');
   } catch (err) {
@@ -1541,8 +1473,23 @@ function renderBalance() {
     stat(sp7, '최근 7일 협찬', sp7 >= 3 ? '#dc2626' : sp7 === 2 ? '#ca8a04' : '#16a34a') +
     stat(maxWin, `30일 내 7일 최대${maxWinStart ? ` (${maxWinStart.getMonth() + 1}/${maxWinStart.getDate()}~)` : ''}`, maxWin >= 3 ? '#dc2626' : '') +
     `</div>` +
+    (() => {
+      // 검색 비허용 글 — 순위와 무관하게 검색에 아예 안 잡힌다(예전 카테고리 집중도 카드에서 옮김).
+      const off = rows.filter((r) => r.searchYn === false);
+      return off.length
+        ? `<div style="font-weight:700;color:#dc2626;margin:10px 0 2px">⚠ 검색 노출이 꺼진 글 ${off.length}개</div>` +
+          `<div class="az-note">글 설정에서 ‘검색 허용’이 꺼져 있어요. 순위와 무관하게 검색에 아예 안 잡혀요.</div>` +
+          `<ul class="az-list">${off.map((r) => `<li class="hist-item"><span class="ttl" style="color:#dc2626">${esc(r.title)}</span></li>`).join('')}</ul>`
+        : '';
+    })() +
     `<div style="font-weight:600;font-size:13px;margin:10px 0 4px">다음 글 추천</div>` +
     `<ul class="az-list">${tips.map((t) => `<li class="hist-item"><span class="ttl">${t}</span></li>`).join('')}</ul>` +
+    (() => {
+      const cc = {};
+      for (const r of rows) cc[r.categoryNo] = (cc[r.categoryNo] || 0) + 1;
+      const nameOf = (no) => balCatMap[no] || (no ? `카테고리 ${no}` : '미분류');
+      return `<details style="margin-top:10px"><summary style="font-size:13px;font-weight:600;cursor:pointer">블로그 카테고리별 분포 (최근 ${total}개)</summary>${distBars(cc, total, nameOf)}</details>`;
+    })() +
     `<div style="font-weight:600;font-size:13px;margin:10px 0 4px">글 목록 <span class="az-note" style="font-weight:400">— 축 배지를 누르면 축이 바뀌고, 협찬 배지를 누르면 협찬/일반이 바뀌어요</span></div>` +
     `<ul class="az-list">` + rows.map((r, i) => {
       const d = r.date ? `${r.date.getMonth() + 1}/${r.date.getDate()}` : '-';
@@ -1632,4 +1579,91 @@ $('season-ac')?.addEventListener('click', async () => {
   } finally { btn.disabled = false; }
 });
 renderSeason();
+
+// ── 초안 개편 효과 — 노출률 전후 비교 ────────────────────────────
+// 9/12 초안 구조 5가지를 동시에 바꾼 뒤 효과 미검증 상태였다. 추측으로 프롬프트를 또 손대기 전에
+// "기준일 전/후 발행 글의 노출률"을 노출 일괄 점검 최신 스냅샷으로 비교한다. 협찬 몰아쓰기(발행시점 노출제한)가
+// 섞이면 판단이 흐려지니 협찬/일반으로도 나눈다(협찬 판정은 밸런스 카드와 같은 저장값).
+function setEffStatus(t, cls = '') { const s = $('eff-status'); if (s) { s.textContent = t; s.className = `status ${cls}`; } }
+async function effRun() {
+  const btn = $('eff-run');
+  try {
+    btn.disabled = true;
+    const { myBlogId } = await getSettings();
+    if (!myBlogId) { setEffStatus('설정에서 내 블로그 ID부터 등록하세요.', 'err'); return; }
+    const snaps = await getExposureSnaps();
+    const snap = snaps[snaps.length - 1];
+    if (!snap) { setEffStatus('노출 일괄 점검 결과가 없어요. 위 카드에서 범위 "전체"로 먼저 점검해주세요.', 'err'); return; }
+    const cutoff = new Date(($('eff-cutoff').value || '2026-09-12') + 'T00:00:00');
+    setEffStatus('글 목록(발행일) 가져오는 중...');
+    const posts = await fetchAllPostList(myBlogId, { max: 300 });
+    const snapAt = new Date(snap.at);
+    const store = await chrome.storage.local.get([BAL_OVERRIDE_KEY, BAL_AUTO_KEY]);
+    const over = store[BAL_OVERRIDE_KEY] || {}, auto = store[BAL_AUTO_KEY] || {};
+    const DAY = 86400000;
+    const rows = [];
+    let young = 0, noDate = 0;
+    for (const p of posts) {
+      const r = snap.byLogNo?.[p.logNo];
+      if (!r || (r.status !== 'exposed' && r.status !== 'notfound')) continue;
+      const d = parseAddDate(p.addDate, new Date());   // '3일 전' 같은 상대 표기는 지금 기준
+      if (!d) { noDate++; continue; }
+      if (snapAt - d < 14 * DAY) { young++; continue; }
+      const o = over[p.logNo] || {};
+      const sponsor = typeof o.sponsor === 'boolean' ? o.sponsor : (p.logNo in auto ? !!auto[p.logNo] : null);
+      rows.push({ date: d, exposed: r.status === 'exposed', sponsor, title: p.title });
+    }
+    if (!rows.length) { setEffStatus('비교할 글이 없어요. 점검 범위를 "전체"로 다시 점검해주세요.', 'err'); return; }
+
+    const rate = (list) => list.length ? Math.round(list.filter((r) => r.exposed).length / list.length * 100) : null;
+    const before = rows.filter((r) => r.date < cutoff), after = rows.filter((r) => r.date >= cutoff);
+    const seg = (list, sp) => list.filter((r) => r.sponsor === sp);
+    const cell = (list) => list.length ? `<b>${rate(list)}%</b> <span class="az-note" style="margin:0">(${list.filter((r) => r.exposed).length}/${list.length})</span>` : '<span class="az-note" style="margin:0">-</span>';
+    const known = rows.some((r) => r.sponsor !== null);
+
+    // 월별
+    const byMonth = {};
+    for (const r of rows) { const k = `${r.date.getFullYear()}-${String(r.date.getMonth() + 1).padStart(2, '0')}`; (byMonth[k] ||= []).push(r); }
+    const months = Object.keys(byMonth).sort();
+
+    const rb = rate(before), ra = rate(after);
+    let verdict;
+    if (before.length < 8 || after.length < 8) verdict = `표본이 적어요(전 ${before.length}개 / 후 ${after.length}개). 범위를 "전체"로 점검하면 더 정확해져요.`;
+    else if (ra - rb >= 10) verdict = `개편 후 노출률이 ${ra - rb}%p 높아요. 개편이 노출에는 도움이 된 쪽으로 보여요.`;
+    else if (rb - ra >= 10) verdict = `개편 후 노출률이 ${rb - ra}%p 낮아요. 협찬 비중·발행 시기 차이도 같이 보고, 되돌릴 항목을 검토할 만해요.`;
+    else verdict = `전후 차이가 ${Math.abs(ra - rb)}%p로 크지 않아요. 노출(누락)보다는 클릭·체류 쪽을 봐야 할 수 있어요.`;
+
+    let html = `<div class="az-summary" style="grid-template-columns:1fr 1fr">` +
+      `<div class="az-stat"><div class="v">${rb ?? '-'}%</div><div class="l">개편 전 노출률 (${before.length}개)</div></div>` +
+      `<div class="az-stat"><div class="v" style="color:${ra != null && rb != null ? (ra >= rb ? '#16a34a' : '#dc2626') : ''}">${ra ?? '-'}%</div><div class="l">개편 후 노출률 (${after.length}개)</div></div></div>` +
+      `<div class="az-note" style="margin:8px 0"><b>${verdict}</b></div>`;
+    if (known) {
+      html += `<table style="width:100%;font-size:12px;border-collapse:collapse;margin-bottom:8px"><tr style="color:#71717a"><th style="text-align:left">구분</th><th>개편 전</th><th>개편 후</th></tr>` +
+        `<tr><td>일반글</td><td style="text-align:center">${cell(seg(before, false))}</td><td style="text-align:center">${cell(seg(after, false))}</td></tr>` +
+        `<tr><td>협찬글</td><td style="text-align:center">${cell(seg(before, true))}</td><td style="text-align:center">${cell(seg(after, true))}</td></tr></table>` +
+        `<div class="az-note">협찬 구분은 주제·협찬 밸런스 카드에서 점검·보정한 값이에요(안 본 글은 빠짐).</div>`;
+    } else {
+      html += `<div class="az-note">주제·협찬 밸런스 카드에서 "점검"을 한 번 돌리면 협찬/일반으로도 나눠 보여줘요.</div>`;
+    }
+    html += `<div style="font-weight:600;font-size:13px;margin:10px 0 4px">발행 월별 노출률</div>` +
+      months.map((k) => {
+        const list = byMonth[k], v = rate(list);
+        const isAfter = new Date(k + '-01T00:00:00') >= new Date(cutoff.getFullYear(), cutoff.getMonth(), 1);
+        return `<div style="display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0">` +
+          `<span style="width:58px;color:${isAfter ? '#18181b' : '#71717a'}">${k}</span>` +
+          `<div style="flex:1;background:#f4f4f5;border-radius:4px;height:10px"><div style="width:${v}%;height:10px;border-radius:4px;background:${v >= 70 ? '#16a34a' : v >= 40 ? '#ca8a04' : '#dc2626'}"></div></div>` +
+          `<span style="width:92px;text-align:right">${v}% (${list.filter((r) => r.exposed).length}/${list.length})</span></div>`;
+      }).join('') +
+      `<div class="az-note" style="margin-top:8px">기준: ${snapAt.getMonth() + 1}/${snapAt.getDate()} 노출 점검 결과 · 발행 14일 미만 ${young}개 제외${noDate ? ` · 발행일 모름 ${noDate}개 제외` : ''}. 오래된 글은 시간이 지나며 밀려날 수 있어 개편 전 노출률이 실제보다 낮게 나올 수 있어요.</div>`;
+    $('eff-out').innerHTML = html;
+    $('eff-out').classList.remove('hidden');
+    setEffStatus('비교 완료.', 'ok');
+  } catch (err) {
+    console.error(err);
+    setEffStatus(`실패: ${err.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+$('eff-run')?.addEventListener('click', effRun);
 

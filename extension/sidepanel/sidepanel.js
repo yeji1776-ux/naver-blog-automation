@@ -30,7 +30,6 @@ function ensureFrame(name) {
   if (frames[name]) return frames[name];
   const f = document.createElement('iframe');
   f.src = TAB_PAGES[name];
-  f.allow = 'microphone';   // 초안 탭 음성 메모(녹음)용 — 없으면 iframe에서 getUserMedia가 막힘
   f.dataset.tab = name;
   f.className = 'hidden';
   container.appendChild(f);
